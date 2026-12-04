@@ -1,0 +1,104 @@
+/* Deep Book Tutor: base styles and six reading palettes. */
+:root {
+  --ink: #302c26;
+  --muted: #70675c;
+  --paper: #f6f0e4;
+  --line: #d9cdbb;
+  --red: #97452f;
+  --blue: #365f70;
+  --gold: #95702e;
+  --white: #fffcf5;
+  --shadow: 0 12px 36px #302c2620;
+  --font-body: "Noto Serif SC", "Source Han Serif SC", "SimSun", serif;
+  --font-display: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+  --bg: linear-gradient(160deg, #faf6ed, #eee4d3);
+  --surface: #f8f2e8;
+  --surface-strong: #fffcf3;
+  --tint-accent: #eee0c9;
+  --button-text: #ffffff;
+}
+
+html[data-theme="minimal"] {
+  --ink: #24313b;
+  --muted: #586773;
+  --paper: #f4f6f8;
+  --line: #d4dce2;
+  --red: #285b78;
+  --blue: #285b78;
+  --gold: #4f7a91;
+  --white: #ffffff;
+  --bg: #f4f6f8;
+  --surface: #f5f8fa;
+  --surface-strong: #ffffff;
+  --tint-accent: #e4edf3;
+  --font-body: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+
+html[data-theme="dark"] {
+  --ink: #e2e7ee;
+  --muted: #b0bac8;
+  --paper: #1b2330;
+  --line: #3b485b;
+  --red: #e8ab80;
+  --blue: #94c6e8;
+  --gold: #d8b16a;
+  --white: #17202d;
+  --bg: #111925;
+  --surface: #202b3a;
+  --surface-strong: #1b2533;
+  --tint-accent: #344154;
+  --shadow: 0 12px 36px #00000060;
+  --button-text: #17202d;
+}
+
+html[data-theme="ink-wash"] {
+  --ink: #283c33;
+  --muted: #5e7065;
+  --paper: #eff3ec;
+  --line: #c6d3c7;
+  --red: #496a55;
+  --blue: #3b6370;
+  --gold: #72814f;
+  --white: #fbfdf8;
+  --bg: linear-gradient(180deg, #f4f7f1, #e3ece3);
+  --surface: #edf3e9;
+  --surface-strong: #f9fcf6;
+  --tint-accent: #dde8d7;
+}
+
+html[data-theme="vintage-editorial"] {
+  --ink: #3c2931;
+  --muted: #7a5e69;
+  --paper: #f7eee9;
+  --line: #dcc5c0;
+  --red: #883f58;
+  --blue: #554d7c;
+  --gold: #9a7252;
+  --white: #fffaf7;
+  --bg: #f1e5df;
+  --surface: #f8ede7;
+  --surface-strong: #fff9f3;
+  --tint-accent: #efdad7;
+}
+
+html[data-theme="paper-ink"] {
+  --ink: #282828;
+  --muted: #62625e;
+  --paper: #efefea;
+  --line: #c9c9c1;
+  --red: #343430;
+  --blue: #4c5c66;
+  --gold: #777764;
+  --white: #fffffa;
+  --bg: #e7e7e1;
+  --surface: #f2f2ec;
+  --surface-strong: #fafaf4;
+  --tint-accent: #e4e4db;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; color: var(--ink); background: var(--bg); font-family: var(--font-body); }
+button { color: inherit; }
+.page { width: min(1180px, calc(100% - 40px)); margin-inline: auto; padding-block: 28px 40px; }
+h1 { margin: 0; }
+.eyebrow { font: 600 13px/1.5 var(--font-display); letter-spacing: .05em; color: var(--red); }

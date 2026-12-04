@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="warm-paper">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title><!--TITLE--> · 深度伴读</title><style>/*STYLES*/</style></head>
+<body>
+<a href="#content" class="skip">跳到正文</a>
+<div class="page tutor-page">
+  <header class="tutor-hero"><div><p class="eyebrow">深度伴读 · 离线学习包</p><h1 id="book-title"></h1><p id="book-meta" class="muted"></p><p id="core-question" class="lead"></p></div><div class="hero-card"><span class="kicker">从读过，到理解</span><p id="scope-note"></p><p class="muted">让老师负责讲透，把判断与联想留给你。</p></div></header>
+  <div class="toolbar" aria-label="学习工具">
+    <button id="overview">全书地图</button><button id="continue">继续学习</button><button id="records">我的记录</button>
+    <label>阅读主题 <select id="theme"><option value="warm-paper">暖纸</option><option value="minimal">极简</option><option value="dark">夜读</option><option value="ink-wash">水墨</option><option value="vintage-editorial">复古杂志</option><option value="paper-ink">纸墨</option></select></label>
+    <label><input id="sources-toggle" type="checkbox"> 显示来源</label><button id="print">打印当前页</button>
+  </div>
+  <p id="status" role="status" aria-live="polite"></p>
+  <div class="reader-layout">
+    <aside class="toc"><label for="search">寻找一个主题</label><input id="search" type="search" placeholder="搜索概念、问题或讲解"><p id="progress" class="muted"></p><nav id="lesson-nav" aria-label="教学主题"></nav><div class="transfer"><button id="export">导出学习记录 JSON</button><button id="export-md">导出笔记 Markdown</button><label class="file-label">导入老师返回的记录<input id="import" type="file" accept=".json,application/json"></label><small>换设备或交回老师前，请先导出。网页无法直接调用 AI。</small></div></aside>
+    <main id="content" class="reading-surface" tabindex="-1"></main>
+  </div>
+  <footer>阅读进度不等于掌握程度 · 讲解、来源和学习记录可以带走</footer>
+</div>
+<dialog id="question-dialog" aria-labelledby="dialog-title"><h2 id="dialog-title">把问题交给老师</h2><p>这会保存问题，并准备包含当前讲解与来源的文字。复制后粘贴回 AI 对话；同时附上导出的学习记录，方便老师写回回答。</p><label for="question-text">你的问题</label><textarea id="question-text" rows="3" placeholder="哪里没懂？或者想联系哪件真实的事？"></textarea><button id="prepare-question">保存问题并准备上下文</button><label for="question-context">交给老师的完整上下文</label><textarea id="question-context" rows="8" readonly></textarea><div class="dialog-actions"><button id="copy-context">复制上下文</button><button id="close-dialog">关闭</button></div><p id="copy-status" role="status"></p></dialog>
+<script type="application/json" id="book-data"><!--DATA--></script><script>/*APP*/</script>
+</body></html>
