@@ -6,6 +6,7 @@ import copy
 import hashlib
 import html
 import json
+import math
 import re
 import sys
 import uuid
@@ -70,6 +71,55 @@ def paragraphs(value, where):
         string(text, where)
 
 
+def validate_spans(item):
+    require(isinstance(item.get('source_spans', []), list), 'source_spans 必须为列表')
+    for span in item.get('source_spans', []):
+        require(isinstance(span, dict) and span.get('source_id') in item['source_ids'], '段落定位必须属于本段来源')
+        start, end = span.get('start_paragraph'), span.get('end_paragraph')
+        require(type(start) is int and type(end) is int and 1 <= start <= end, '抽取段落区间无效')
+
+
+def citation_items(book):
+    yield from book['chapters']
+    for visual in book.get('orientation', []):
+        yield from visual['items']
+    for lesson in book['lessons']:
+        yield from lesson['sections']
+        for visual in lesson.get('visuals', []):
+            if 'kind' in visual:
+                yield from visual['items']
+        for visual in lesson.get('orientation', []):
+            yield from visual['items']
+
+
+def validate_orientation(items, sources):
+    require(isinstance(items, list), 'orientation 必须为列表')
+    for v in items:
+        require(isinstance(v, dict), 'orientation 条目必须为对象')
+        require(v.get('type') in ('timeline', 'relationships', 'chain', 'comparison'), 'orientation.type 无效')
+        string(v.get('title'), 'orientation.title')
+        require(v.get('kind') in ('book', 'interpretation', 'extension'), 'orientation.kind 无效')
+        if v['kind'] == 'extension':
+            string(v.get('basis'), 'orientation.basis')
+        require(isinstance(v.get('items'), list) and bool(v['items']), 'orientation.items 缺失')
+        for item in v['items']:
+            require(isinstance(item, dict), 'orientation item 必须为对象')
+            string(item.get('label'), 'orientation.label')
+            string(item.get('text'), 'orientation.text')
+            refs(item.get('source_ids'), sources, 'orientation.source_ids', empty=v['kind'] != 'book')
+            validate_spans(item)
+
+
+def source_reader(path, source):
+    """Read verified extracted text only when explicitly requested for a private package."""
+    raw = Path(path).read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == source.get('text_sha256'), 'source.txt 已变化')
+    lines = raw.decode('utf-8').splitlines()
+    return {u['id']: {'locator': u['locator'], 'paragraphs':
+            [line for line in lines[u['start_line']:u['end_line']] if line.strip()]}
+            for u in source['units']}
+
+
 def validate(book, source=None):
     require(isinstance(book, dict) and book.get('schema_version') == 1, 'book schema_version 必须为 1')
     meta = book.get('book', {})
@@ -81,6 +131,8 @@ def validate(book, source=None):
     string(meta.get('source_sha256'), 'book.source_sha256')
     require(re.fullmatch(r'[a-f0-9]{64}', meta['source_sha256']), 'source_sha256 必须是真实来源哈希')
     sources = records(book.get('sources'), 'sources')
+    require(meta.get('reading_order', 'legacy') in ('original', 'thematic', 'legacy'), 'reading_order 无效')
+    validate_orientation(book.get('orientation', []), sources)
     chapters = records(book.get('chapters'), 'chapters')
     goals = records(book.get('goals'), 'goals')
     lessons = records(book.get('lessons'), 'lessons')
@@ -94,21 +146,35 @@ def validate(book, source=None):
             require(s['locator'] == source_units[s['id']]['locator'], f'来源定位被改变: {s["id"]}')
     for c in book['chapters']:
         string(c.get('title'), 'chapter.title')
+        require(type(c.get('counts_for_progress', True)) is bool, 'counts_for_progress 必须为布尔值')
+        require(type(c.get('teaching_required', True)) is bool, 'teaching_required 必须为布尔值')
+        if not c.get('teaching_required', True):
+            require(c.get('counts_for_progress') is False, '免独立教学仅适用于明确标记的辅助内容')
         string(c.get('role'), 'chapter.role')
         refs(c.get('source_ids'), sources, 'chapter.source_ids')
-        require(c.get('coverage') in ('covered', 'partial', 'not_covered'), 'chapter.coverage 无效')
+        validate_spans(c)
+        require(c.get('coverage') in ('covered', 'partial', 'not_covered', 'reviewed'), 'chapter.coverage 无效')
+        if c['coverage'] == 'reviewed':
+            require(c.get('teaching_required') is False, 'reviewed 仅用于已核对且无需独立教学的辅助内容')
         string(c.get('coverage_note'), 'chapter.coverage_note')
         if meta['scope'] == 'full':
-            require(c['coverage'] == 'covered', 'full 范围不能包含未覆盖章节；修复缺口或标为 excerpt')
+            require(c['coverage'] in ('covered', 'reviewed'), 'full 范围不能包含未覆盖章节；修复缺口或标为 excerpt')
     for g in book['goals']:
         string(g.get('description'), 'goal.description')
         string(g.get('evidence'), 'goal.evidence')
         refs(g.get('lesson_ids'), lessons, 'goal.lesson_ids')
     reached = set()
+    last_chapter = -1
     for lesson in book['lessons']:
         for key in ('title', 'question', 'takeaway'):
             string(lesson.get(key), 'lesson.' + key)
         refs(lesson.get('chapter_ids'), chapters, 'lesson.chapter_ids')
+        if meta.get('reading_order') == 'original':
+            require(len(lesson['chapter_ids']) == 1, '原书路线不跨章合并')
+            chapter_index = [c['id'] for c in book['chapters']].index(lesson['chapter_ids'][0])
+            require(chapter_index >= last_chapter, '原书路线不能倒序或跨章跳回')
+            last_chapter = chapter_index
+        validate_orientation(lesson.get('orientation', []), sources)
         refs(lesson.get('goal_ids'), goals, 'lesson.goal_ids')
         refs(lesson.get('source_ids'), sources, 'lesson.source_ids')
         reached.update(lesson['chapter_ids'])
@@ -119,6 +185,7 @@ def validate(book, source=None):
             string(section.get('title'), 'section.title')
             paragraphs(section.get('paragraphs'), 'section.paragraphs')
             refs(section.get('source_ids'), sources, 'section.source_ids', empty=section['kind'] != 'book')
+            validate_spans(section)
             if section['kind'] == 'extension':
                 string(section.get('basis'), 'extension.basis（注明自拟示例或真实外部来源）')
         require(isinstance(lesson.get('examples', []), list), 'examples 必须为列表')
@@ -143,6 +210,10 @@ def validate(book, source=None):
             require(visual.get('type') in ('chain', 'comparison', 'timeline'), 'visual.type 无效')
             string(visual.get('title'), 'visual.title')
             require(isinstance(visual.get('items'), list) and len(visual['items']) >= 2, 'visual.items 至少两项')
+            if 'kind' in visual:
+                validate_orientation([visual], sources)
+            else:
+                require('basis' not in visual and all(not any(k in item for k in ('source_ids', 'source_spans')) for item in visual['items'] if isinstance(item, dict)), '带来源的图解必须明确 kind；旧版未标注图解需回源核对')
             for item in visual['items']:
                 require(isinstance(item, dict), 'visual item 必须是对象')
                 string(item.get('label'), 'visual.label')
@@ -158,6 +229,16 @@ def validate(book, source=None):
 
 def empty_session(book):
     return {'schema_version': 1, 'book_id': book['book']['id'], 'events': []}
+
+
+def validate_reading_cursor(cursor, book):
+    require(isinstance(cursor, dict) and set(cursor) == {'id','at','revision','lesson_id','anchor','offset'}, '阅读位置格式无效')
+    require(all(isinstance(cursor[k],str) and 0 < len(cursor[k]) <= 160 for k in ('id','at','revision','lesson_id','anchor')), '阅读位置字段无效')
+    validate_session({'schema_version':1,'book_id':book['book']['id'],
+                      'events':[{k:v for k,v in cursor.items() if k not in ('anchor','offset')} | {'type':'position'}]}, book)
+    require(re.fullmatch(r'(lesson-start|section-\d+-paragraph-\d+|takeaway)', cursor['anchor']), '段落位置无效')
+    require(type(cursor['offset']) in (int,float) and math.isfinite(cursor['offset']) and 0 <= cursor['offset'] <= 1, '段落偏移无效')
+    return cursor
 
 
 def validate_session(state, book):
@@ -203,6 +284,8 @@ def validate_session(state, book):
         if e['type'] == 'answer':
             q = by_id.get(e.get('reply_to'))
             require(q is not None and q['type'] == 'question' and q['lesson_id'] == e['lesson_id'], '回答必须关联同主题的真实问题')
+    if 'reading_cursor' in state:
+        validate_reading_cursor(state['reading_cursor'], book)
     return state
 
 
@@ -213,11 +296,16 @@ def merge_sessions(book, left, right):
     for event in right['events']:
         require(event['id'] not in merged or merged[event['id']] == event, '同一事件 ID 内容冲突；保留原文件，人工核对')
         merged[event['id']] = event
-    return {'schema_version': 1, 'book_id': book['book']['id'],
-            'events': sorted(merged.values(), key=lambda e: (datetime.fromisoformat(e['at'].replace('Z', '+00:00')), e['id']))}
+    result = {'schema_version': 1, 'book_id': book['book']['id'],
+              'events': sorted(merged.values(), key=lambda e: (datetime.fromisoformat(e['at'].replace('Z', '+00:00')), e['id']))}
+    cursors=[s['reading_cursor'] for s in (left,right) if 'reading_cursor' in s]
+    if cursors:
+        result['reading_cursor']=max(cursors,key=lambda c:(datetime.fromisoformat(c['at'].replace('Z','+00:00')),c['id']))
+    return result
 
 
-def load_session(path, book):
+def load_session(path, book, required=False):
+    require(not required or (path and Path(path).is_file()), '指定的学习记录文件不存在；请核对 --session 路径，首次构建可省略此参数')
     state = read(path) if path and Path(path).exists() else empty_session(book)
     return validate_session(state, book)
 
@@ -245,14 +333,22 @@ def book_markdown(book):
     out += ['', '## 原书地图']
     for c in book['chapters']:
         out += [f'- {c["title"]}：{c["role"]}（{c["coverage"]}：{c["coverage_note"]}）']
+    def orientation(items):
+        for v in items:
+            out.extend([f'### {v["title"]}', f'归属：{v["kind"]}', v.get('basis', '')])
+            out.extend(f'- {i["label"]}：{i["text"]}（{cite(i["source_ids"])}）' for i in v['items'])
+    orientation(book.get('orientation', []))
     for l in book['lessons']:
         out += ['', f'## {l["title"]}', l['question'], '']
+        orientation(l.get('orientation', []))
         for s in l['sections']:
             out += [f'### {s["title"]}', f'归属：{s["kind"]}', '', *s['paragraphs'], cite(s['source_ids']), s.get('basis', ''), '']
         for e in l.get('examples', []):
             out += [f'### {e["title"]}', f'归属：{e["origin"]}', *e['paragraphs'], cite(e['source_ids']), '']
         for v in l.get('visuals', []):
-            out += [f'### {v["title"]}', *[f'- {i["label"]}：{i["text"]}' for i in v['items']], '']
+            out += [f'### {v["title"]}', '归属：' + v.get('kind', '未标注（旧版图解，需回源核对）'), v.get('basis', '')]
+            out += [f'- {i["label"]}：{i["text"]}' + (f'（{cite(i["source_ids"])}）' if i.get('source_ids') else '') for i in v['items']]
+            out += ['']
         out += ['### 条件与边界', *l['boundaries'], '### 回顾', l['takeaway']]
         if l.get('check'):
             c = l['check']
@@ -260,35 +356,50 @@ def book_markdown(book):
     return '\n\n'.join(out)
 
 
-def build(book, out, state=None, source=None):
-    rev = validate(book, source)
-    state = validate_session(state or empty_session(book), book)
-    out = Path(out).resolve()
-    out.mkdir(parents=True, exist_ok=True)
-    manifest_path = out / 'manifest.json'
-    if manifest_path.exists():
-        require(read(manifest_path).get('book_id') == book['book']['id'], '输出目录属于另一本书')
-    elif any(out.iterdir()):
-        raise ValueError('输出目录非空且没有学习包清单；请使用独立目录')
-    payload = canonical({'book': book, 'revision': rev, 'session': state})
-    # Prevent closing the JSON script even when source content contains HTML.
+def render_page(book, state, reader=None, namespace=None, cloud_sync=False):
+    """Render trusted assets; uploaded HTML/JavaScript is never a template."""
+    rev = validate(book)
+    validate_session(state, book)
+    payload = canonical({'book': book, 'revision': rev, 'session': state,
+                         'source_reader': reader, 'storage_namespace': namespace, 'cloud_sync': cloud_sync})
     payload = payload.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
     css = (ROOT / 'assets/reader.css').read_text(encoding='utf-8') + '\n' + (ROOT / 'assets/tutor.css').read_text(encoding='utf-8')
     js = (ROOT / 'assets/tutor.js').read_text(encoding='utf-8')
     page = (ROOT / 'assets/reader.html').read_text(encoding='utf-8')
     page = page.replace('<!--TITLE-->', html.escape(book['book']['title']))
-    page = page.replace('/*STYLES*/', css).replace('/*APP*/', js).replace('<!--DATA-->', payload)
+    return page.replace('/*STYLES*/', css).replace('/*APP*/', js).replace('<!--DATA-->', payload)
+
+
+def build(book, out, state=None, source=None, reader=None):
+    rev = validate(book, source)
+    if reader is not None:
+        require(source is not None, '原文阅读器需要已核验来源')
+        for item in citation_items(book):
+            for span in item.get('source_spans', []):
+                require(span['end_paragraph'] <= len(reader[span['source_id']]['paragraphs']), '抽取段落定位超出原文')
+    state = validate_session(empty_session(book) if state is None else state, book)
+    out = Path(out).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    manifest_path = out / 'manifest.json'
+    if manifest_path.exists():
+        require(read(manifest_path).get('book_id') == book['book']['id'], '输出目录属于另一本书')
+        # Rebuilding must preserve all records already delivered in this package.
+        state = merge_sessions(book, load_session(out / 'session.json', book, required=True), state)
+    elif any(out.iterdir()):
+        raise ValueError('输出目录非空且没有学习包清单；请使用独立目录')
+    page = render_page(book, state, reader)
     (out / 'index.html').write_text(page, encoding='utf-8')
     (out / 'book.md').write_text(book_markdown(book), encoding='utf-8')
     save(out / 'book.json', book)
     save(out / 'session.json', state)
     (out / '学习记录.md').write_text(notes_markdown(book, state), encoding='utf-8')
-    (out / '使用说明.txt').write_text('打开 index.html 离线学习。追问按钮复制上下文，请贴回 AI 对话。\n笔记自动保存在当前浏览器；换设备、移动文件或交回老师前，请导出学习记录 JSON。\n老师用 merge 导入记录，回答后重建学习包；网页可导入返回的 session.json，历史按事件合并。\n阅读标记不表示掌握。完整原书不嵌入学习包；book.json 与 book.md 是同一讲解的两种形式。\n修订内容后，旧观察保留为历史；本地笔记不会因修订被删除。\n', encoding='utf-8')
+    (out / '使用说明.txt').write_text(('本包内嵌抽取原文，仅供私人核对，请勿随技能公开发布。\n' if reader is not None else '本包未附原文，来源按钮提供定位提示。\n') + '打开 index.html 离线学习。页面提供阅读、原文核对、笔记和进度记录；需要答疑时直接在 AI 对话中提出。\n笔记自动保存在当前浏览器；换设备、移动文件或交回老师前，请导出学习记录 JSON。\n老师用 merge 导入记录，回答后重建学习包；网页可导入返回的 session.json，历史按事件合并。\n阅读标记不表示掌握。原文阅读器显示抽取文本，不保留图片和原版排版；book.json 与 book.md 是同一讲解的两种形式。\n修订内容后，旧观察保留为历史；本地笔记不会因修订被删除。\n', encoding='utf-8')
     notice = ROOT / 'LICENSE'
     if notice.exists():
         (out / '来源与许可.txt').write_text(notice.read_text(encoding='utf-8'), encoding='utf-8')
     save(manifest_path, {'schema_version': 1, 'book_id': book['book']['id'], 'revision': rev,
-                         'source_sha256': book['book']['source_sha256'], 'source_checked': source is not None})
+                         'source_sha256': book['book']['source_sha256'], 'source_checked': source is not None,
+                         'includes_source_text': reader is not None})
     return {'out': str(out), 'revision': rev, 'source_checked': source is not None}
 
 
@@ -307,6 +418,7 @@ def main():
             p.add_argument('--session')
         if name == 'build':
             p.add_argument('--out', required=True)
+            p.add_argument('--include-source', action='store_true', help='将核验过的抽取原文嵌入私人学习包')
         if name == 'merge':
             p.add_argument('--incoming', required=True)
         if name == 'record':
@@ -334,7 +446,9 @@ def main():
             result = {'valid': True, 'revision': rev, 'source_checked': source is not None,
                       'note': '结构与来源定位检查通过；不代表语义忠实或用户已掌握'}
         elif args.command == 'build':
-            result = build(book, args.out, load_session(session_path, book), source)
+            require(not args.include_source or source is not None, '--include-source 需要 --source')
+            reader = source_reader(Path(args.source).parent / 'source.txt', source) if args.include_source else None
+            result = build(book, args.out, load_session(session_path, book, required=bool(args.session)), source, reader)
         elif args.command == 'merge':
             state = merge_sessions(book, load_session(session_path, book), read(args.incoming))
             save(session_path, state)

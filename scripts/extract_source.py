@@ -11,7 +11,7 @@ import sys
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree as ET
 
 
@@ -19,28 +19,122 @@ class TextHTML(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.parts, self.skip = [], 0
+        self.anchors, self.length = {}, 0
+
+    def append(self, text):
+        self.parts.append(text)
+        self.length += len(text)
 
     def handle_starttag(self, tag, attrs):
         if tag in ('script', 'style'):
             self.skip += 1
         if tag in ('p', 'div', 'br', 'li', 'h1', 'h2', 'h3', 'h4') and not self.skip:
-            self.parts.append('\n')
+            self.append('\n')
+        if not self.skip:
+            for name, value in attrs:
+                if name in ('id', 'name') and value:
+                    self.anchors.setdefault(value, self.length)
 
     def handle_endtag(self, tag):
         if tag in ('script', 'style') and self.skip:
             self.skip -= 1
         if tag in ('p', 'div', 'li', 'h1', 'h2', 'h3', 'h4') and not self.skip:
-            self.parts.append('\n')
+            self.append('\n')
 
     def handle_data(self, data):
         if not self.skip:
-            self.parts.append(data)
+            self.append(data)
 
 
 def html_text(raw):
+    return html_document(raw)[0]
+
+
+def html_document(raw):
     p = TextHTML()
     p.feed(raw)
-    return '\n'.join(line.strip() for line in ''.join(p.parts).splitlines() if line.strip())
+    text = ''.join(p.parts)
+    anchors = {name: 1 + sum(bool(line.strip()) for line in text[:offset].split('\n')[:-1])
+               for name, offset in p.anchors.items()}
+    return '\n'.join(line.strip() for line in text.splitlines() if line.strip()), anchors
+
+
+def epub_navigation(path, units):
+    """Preserve spine unit IDs; map real NCX/nav anchors to extracted paragraph ranges."""
+    warnings, entries = [], []
+    by_file = {loc.removeprefix('EPUB '): (f'u{i:05d}', text) for i, (loc, text) in enumerate(units, 1)}
+    with zipfile.ZipFile(path) as z:
+        container = ET.fromstring(z.read('META-INF/container.xml'))
+        rootfile = next(e.get('full-path') for e in container.iter() if e.tag.endswith('rootfile'))
+        opf = ET.fromstring(z.read(rootfile))
+        manifest = {e.get('id'): e for e in opf.iter() if e.tag.endswith('}item')}
+        nav = next((e for e in manifest.values() if 'nav' in e.get('properties', '').split()), None)
+        spine = next((e for e in opf.iter() if e.tag.endswith('}spine')), None)
+        ncx = manifest.get(spine.get('toc')) if spine is not None else None
+        if ncx is None:
+            ncx = next((e for e in manifest.values() if e.get('media-type') == 'application/x-dtbncx+xml'), None)
+        cached = {}
+
+        def add(title, href, depth, nav_path):
+            link = urlsplit(href)
+            filename = posixpath.normpath(posixpath.join(posixpath.dirname(nav_path), unquote(link.path)))
+            if link.scheme or filename not in by_file:
+                warnings.append(f'目录目标不在可读 spine 中：{title}，未生成段落定位。')
+                return
+            uid, text = by_file[filename]
+            fragment = unquote(link.fragment)
+            if filename not in cached:
+                cached[filename] = html_document(z.read(filename).decode('utf-8-sig'))[1]
+            start = cached[filename].get(fragment) if fragment else 1
+            count = len(text.splitlines())
+            if start is None or not 1 <= start <= count:
+                warnings.append(f'目录锚点缺失或无正文：{title}，未猜测位置。')
+                return
+            entries.append({'title': title, 'href': filename + ('#' + fragment if fragment else ''),
+                            'depth': depth, 'source_id': uid, 'start_paragraph': start,
+                            'end_paragraph': count})
+
+        target = nav if nav is not None else ncx
+        if target is None:
+            return [], ['EPUB 无可读导航目录；spine 文件不等于章节，请核对正文标题。']
+        nav_path = posixpath.normpath(posixpath.join(posixpath.dirname(rootfile), unquote(target.get('href', ''))))
+        root = ET.fromstring(z.read(nav_path))
+        if nav is not None:
+            toc = next((e for e in root.iter() if e.tag.endswith('}nav') and
+                        ('toc' in e.get('{http://www.idpf.org/2007/ops}type', '').split() or e.get('role') == 'doc-toc')), None)
+            if toc is not None:
+                def walk(node, depth=0):
+                    for child in node:
+                        if child.tag.endswith('}li'):
+                            a = next((e for e in child if e.tag.endswith('}a')), None)
+                            if a is not None:
+                                add(''.join(a.itertext()).strip(), a.get('href', ''), depth, nav_path)
+                            for nested in child:
+                                if nested.tag.endswith('}ol'):
+                                    walk(nested, depth + 1)
+                        elif child.tag.endswith('}ol'):
+                            walk(child, depth)
+                walk(toc)
+        else:
+            def walk(node, depth=0):
+                for child in node:
+                    if child.tag.endswith('}navPoint'):
+                        label = next((e for e in child if e.tag.endswith('}navLabel')), None)
+                        content = next((e for e in child if e.tag.endswith('}content')), None)
+                        if label is not None and content is not None:
+                            add(''.join(label.itertext()).strip(), content.get('src', ''), depth, nav_path)
+                        walk(child, depth + 1)
+                    else:
+                        walk(child, depth)
+            walk(root)
+    for i, entry in enumerate(entries):
+        for later in entries[i+1:]:
+            if later['source_id'] == entry['source_id'] and later['depth'] <= entry['depth'] and later['start_paragraph'] > entry['start_paragraph']:
+                entry['end_paragraph'] = later['start_paragraph'] - 1
+                break
+    if not entries:
+        warnings.append('未解析到有效目录条目；请人工核对章节，不把内部文件数当章节数。')
+    return entries, warnings
 
 
 def extract(path: Path):
@@ -118,6 +212,13 @@ def run(path, out):
                 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(),
                 'text_sha256': hashlib.sha256(full.encode('utf-8')).hexdigest(),
                 'format': path.suffix.lower()[1:], 'units': index, 'warnings': warnings}
+    if path.suffix.lower() == '.epub':
+        try:
+            manifest['navigation'], nav_warnings = epub_navigation(path, units)
+            warnings.extend(nav_warnings)
+        except (ET.ParseError, KeyError, StopIteration, ValueError) as exc:
+            manifest['navigation'] = []
+            warnings.append(f'导航目录解析失败，请人工核对章节：{exc}')
     out.mkdir(parents=True, exist_ok=True)
     (out / 'source.txt').write_bytes(full.encode('utf-8'))
     (out / 'source.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
