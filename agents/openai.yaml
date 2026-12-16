@@ -1,4 +1,4 @@
 interface:
   display_name: "深度伴读老师"
-  short_description: "沿原书主线制作学习包并接续教学，可选发布到私人空间供手机和平板阅读"
-  default_prompt: "用 $deep-book-tutor 帮我深度学习这本书，制作学习包并沿原书章节顺序带我理解。"
+  short_description: "制作能独立学习的完整学习包，把老师式讲解、提示和回顾写入包内，支持电脑与移动阅读"
+  default_prompt: "用 $deep-book-tutor 为这本书制作完整学习包，让我在包内沿原书主线逐步学习，交付后无需 Agent 陪读。"

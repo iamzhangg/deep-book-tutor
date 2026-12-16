@@ -12,9 +12,10 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-TYPES = {'note', 'review', 'position', 'question', 'answer', 'observation'}
+TYPES = {'note', 'review', 'position', 'question', 'answer', 'observation', 'annotation'}
 SUPPORT = {'independent', 'hinted', 'self_reported'}
 
 
@@ -81,6 +82,11 @@ def validate_spans(item):
 
 def citation_items(book):
     yield from book['chapters']
+    for c in book['chapters']:
+        if c.get('guide'): yield c['guide']
+    for chapter in book['chapters']:
+        if chapter.get('reading_spans'):
+            yield {'source_ids': chapter['source_ids'], 'source_spans': chapter['reading_spans']}
     for visual in book.get('orientation', []):
         yield from visual['items']
     for lesson in book['lessons']:
@@ -92,11 +98,14 @@ def citation_items(book):
             yield from visual['items']
 
 
-def validate_orientation(items, sources):
+def validate_orientation(items, sources, *, whole=False):
     require(isinstance(items, list), 'orientation 必须为列表')
     for v in items:
         require(isinstance(v, dict), 'orientation 条目必须为对象')
-        require(v.get('type') in ('timeline', 'relationships', 'chain', 'comparison'), 'orientation.type 无效')
+        allowed = ('timeline', 'relationships', 'chain', 'comparison')
+        if whole:
+            allowed += ('mindmap', 'causal')
+        require(v.get('type') in allowed, 'orientation.type 无效')
         string(v.get('title'), 'orientation.title')
         require(v.get('kind') in ('book', 'interpretation', 'extension'), 'orientation.kind 无效')
         if v['kind'] == 'extension':
@@ -126,16 +135,63 @@ def validate(book, source=None):
     require(isinstance(meta, dict), 'book 必须是对象')
     for key in ('id', 'title', 'author', 'edition', 'genre', 'core_question', 'scope_note'):
         string(meta.get(key), 'book.' + key)
+    if 'introduction' in meta:
+        require(isinstance(meta['introduction'], list), 'book.introduction 必须是数组')
+        for part in meta['introduction']:
+            require(isinstance(part, dict), 'introduction 段落必须是对象')
+            string(part.get('text'), 'introduction.text')
+            intro_refs = part.get('references', [])
+            require(isinstance(intro_refs, list), 'introduction.references 必须是数组')
+            for ref in intro_refs:
+                require(isinstance(ref, dict), 'introduction reference 必须是对象')
+                string(ref.get('title'), 'reference.title')
+                string(ref.get('url'), 'reference.url')
+                url = urlsplit(ref['url'])
+                require(url.scheme in ('https', 'http') and url.hostname and not url.username and not url.password,
+                        'reference.url 必须是无凭据的 HTTP(S) 来源链接')
+    if 'reading_notice' in meta:
+
+        string(meta['reading_notice'], 'book.reading_notice')
     require(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,79}', meta['id']), 'book.id 使用小写字母、数字和连字符')
     require(meta.get('scope') in ('full', 'excerpt', 'overview'), 'scope 必须是 full/excerpt/overview')
     string(meta.get('source_sha256'), 'book.source_sha256')
     require(re.fullmatch(r'[a-f0-9]{64}', meta['source_sha256']), 'source_sha256 必须是真实来源哈希')
     sources = records(book.get('sources'), 'sources')
     require(meta.get('reading_order', 'legacy') in ('original', 'thematic', 'legacy'), 'reading_order 无效')
-    validate_orientation(book.get('orientation', []), sources)
+    validate_orientation(book.get('orientation', []), sources, whole=True)
     chapters = records(book.get('chapters'), 'chapters')
     goals = records(book.get('goals'), 'goals')
     lessons = records(book.get('lessons'), 'lessons')
+    for chart in book.get('orientation', []):
+        if chart['type'] in ('mindmap','causal'):
+            records(chart['items'], '地图节点')
+            earlier = set()
+            for node in chart['items']:
+                parents = node.get('parents', [])
+                refs(parents, earlier, '地图上游节点', empty=True)
+                if chart['type']=='mindmap':
+                    require(len(parents)==int(bool(earlier)), '思维导图须有一个根节点，其余节点各有一个上级')
+                if parents and chart['type']=='causal':
+                    string(node.get('relation'), '分支关系')
+                require(node['source_ids'], '地图节点须有原书或补充来源')
+                earlier.add(node['id'])
+            if chart['type']=='causal':
+                linked = {pid for node in chart['items'] for pid in node.get('parents', [])}
+                require(linked and all(n.get('parents') or n['id'] in linked for n in chart['items']), '分支图不能包含孤立节点')
+        if 'loop_label' in chart:
+            require(chart['type']=='chain' and len(chart['items'])>1, 'loop_label 仅适用于多节点主线')
+            string(chart['loop_label'], 'loop_label')
+        for node in chart['items']:
+            if 'lesson_id' in node:
+                string(node['lesson_id'], 'orientation.lesson_id')
+                require(node['lesson_id'] in lessons, 'orientation.lesson_id 无对应讲次')
+            if 'detail' in node:
+                string(node['detail'], 'orientation.detail')
+            if 'people' in node:
+                pair = node['people']
+                require(chart['type']=='relationships' and isinstance(pair,list) and len(pair)==2, 'orientation.people 需要两个关系端点')
+                for name in pair:
+                    string(name, 'orientation.people')
     for s in book['sources']:
         string(s.get('locator'), 'source.locator')
     if source is not None:
@@ -153,10 +209,28 @@ def validate(book, source=None):
         string(c.get('role'), 'chapter.role')
         refs(c.get('source_ids'), sources, 'chapter.source_ids')
         validate_spans(c)
+        if 'reading_spans' in c:
+            require(bool(c['reading_spans']), 'chapter.reading_spans 不应为空；未定位时省略')
+            validate_spans({'source_ids': c['source_ids'], 'source_spans': c['reading_spans']})
+            ends = {}
+            for span in c['reading_spans']:
+                require(span['start_paragraph'] > ends.get(span['source_id'], 0), '章节原文区间不能重叠或倒序')
+                ends[span['source_id']] = span['end_paragraph']
         require(c.get('coverage') in ('covered', 'partial', 'not_covered', 'reviewed'), 'chapter.coverage 无效')
         if c['coverage'] == 'reviewed':
             require(c.get('teaching_required') is False, 'reviewed 仅用于已核对且无需独立教学的辅助内容')
         string(c.get('coverage_note'), 'chapter.coverage_note')
+        if 'guide' in c:
+            guide=c['guide']
+            require(isinstance(guide,dict), 'chapter.guide 必须为对象')
+            paragraphs(guide.get('paragraphs'), 'guide.paragraphs')
+            refs(guide.get('source_ids'), sources, 'guide.source_ids')
+            validate_spans(guide)
+            require(isinstance(guide.get('steps'),list) and len(guide['steps'])>=2, 'guide.steps 至少两步')
+            for step in guide['steps']:
+                require(isinstance(step,dict), 'guide.step 必须为对象')
+                string(step.get('label'),'guide.step.label')
+                string(step.get('text'),'guide.step.text')
         if meta['scope'] == 'full':
             require(c['coverage'] in ('covered', 'reviewed'), 'full 范围不能包含未覆盖章节；修复缺口或标为 excerpt')
     for g in book['goals']:
@@ -186,6 +260,16 @@ def validate(book, source=None):
             paragraphs(section.get('paragraphs'), 'section.paragraphs')
             refs(section.get('source_ids'), sources, 'section.source_ids', empty=section['kind'] != 'book')
             validate_spans(section)
+            if 'paragraph_kinds' in section:
+                kinds=section['paragraph_kinds']
+                require(isinstance(kinds,list) and len(kinds)==len(section['paragraphs']), 'paragraph_kinds 必须逐段对应')
+                require(all(k in ('quote','book','interpretation','extension') for k in kinds), '段落归属无效')
+                if any(k in ('quote','book') for k in kinds):
+                    require(bool(section['source_ids']), '原书段落必须有来源')
+                if 'quote' in kinds:
+                    require(bool(section.get('source_spans')), '原文摘录必须有精确来源范围')
+                if 'extension' in kinds:
+                    string(section.get('basis'), 'extension.basis')
             if section['kind'] == 'extension':
                 string(section.get('basis'), 'extension.basis（注明自拟示例或真实外部来源）')
         require(isinstance(lesson.get('examples', []), list), 'examples 必须为列表')
@@ -221,6 +305,8 @@ def validate(book, source=None):
         for gid in lesson['goal_ids']:
             goal = next(g for g in book['goals'] if g['id'] == gid)
             require(lesson['id'] in goal['lesson_ids'], f'目标与课表双向映射不一致: {gid}')
+    evidence=[re.sub(r'\s+','',g['evidence']) for g in book['goals']]
+    require(len(evidence)==len(set(evidence)), '不同目标不能复用相同自查套话；请写明各目标具体表现')
     for g in book['goals']:
         require(all(g['id'] in next(l for l in book['lessons'] if l['id'] == lid)['goal_ids'] for lid in g['lesson_ids']), '目标课表映射不一致')
     require(all(c['id'] in reached for c in book['chapters'] if c['coverage'] == 'covered'), '已覆盖章节没有对应教学主题')
@@ -252,7 +338,7 @@ def validate_session(state, book):
     goal_ids = {g['id'] for g in book['goals']}
     for e in events:
         require(isinstance(e, dict), '事件必须是对象')
-        for key in ('id', 'at', 'revision', 'lesson_id', 'type'):
+        for key in ('id', 'at', 'revision', 'type'):
             string(e.get(key), 'event.' + key)
         require(e['id'] not in ids, '事件 ID 重复')
         ids.add(e['id'])
@@ -263,8 +349,26 @@ def validate_session(state, book):
             require(dt.tzinfo is not None, '时间需包含时区')
         except ValueError:
             raise ValueError('事件时间无效')
-        if e['revision'] == current:
-            require(e['lesson_id'] in lesson_ids, '当前版本含未知主题')
+        if e['type'] == 'annotation':
+            target=e.get('target')
+            require(isinstance(target,dict) and target.get('scope') in ('lesson','original'), '划线位置无效')
+            string(target.get('id'), 'target.id')
+            string(target.get('title'), 'target.title')
+            string(e.get('quote'), 'annotation.quote')
+            parts=target.get('parts')
+            require(isinstance(parts,list) and bool(parts), '划线范围缺失')
+            for part in parts:
+                require(isinstance(part,dict), '划线段落无效')
+                string(part.get('anchor'), 'annotation.anchor')
+                string(part.get('text'), 'annotation.part.text')
+                require(type(part.get('start')) is int and type(part.get('end')) is int and 0<=part['start']<part['end'], '划线偏移无效')
+            if e['revision']==current:
+                valid_ids=lesson_ids if target['scope']=='lesson' else {c['id'] for c in book['chapters']}
+                require(target['id'] in valid_ids, '划线对应章节不存在')
+        else:
+            string(e.get('lesson_id'), 'event.lesson_id')
+            if e['revision'] == current:
+                require(e['lesson_id'] in lesson_ids, '当前版本含未知主题')
         require(isinstance(e.get('text', ''), str), 'event.text 必须为文本')
         if e['type'] in ('question', 'answer', 'observation'):
             string(e.get('text'), 'event.text')
@@ -314,9 +418,12 @@ def notes_markdown(book, state):
     titles = {l['id']: l['title'] for l in book['lessons']}
     lines = [f'# {book["book"]["title"]} · 学习记录', '', '阅读标记不等于掌握。记录保留历史版本与修改。', '']
     for e in sorted(state['events'], key=lambda e: (e['at'], e['id'])):
-        lines += [f'## {titles.get(e["lesson_id"], e["lesson_id"])} · {e["type"]}',
+        title=e['target']['title'] if e['type']=='annotation' else titles.get(e['lesson_id'],e['lesson_id'])
+        lines += [f'## {title} · {e["type"]}',
                   f'{e["at"]} · {"当前版本" if e["revision"] == revision(book) else "历史版本"}',
                   '', e.get('text', str(e.get('value', ''))), '']
+        if e['type']=='annotation':
+            lines += ['选中文字：', *('> '+line for line in e['quote'].splitlines()), '']
         if e['type'] == 'observation':
             lines += [f'支持程度：{e["support"]}', f'反馈：{e["feedback"]}', f'下一步：{e["next_step"]}', '']
     return '\n'.join(lines)
@@ -327,7 +434,11 @@ def book_markdown(book):
     locators = {s['id']: s['locator'] for s in book['sources']}
     def cite(ids):
         return '来源：' + '；'.join(locators[i] for i in ids)
-    out = [f'# {m["title"]}', f'{m["author"]} · {m["edition"]}', '', m['scope_note'], '', m['core_question'], '', '## 学习目标']
+    out = [f'# {m["title"]}', f'{m["author"]} · {m["edition"]}', '', m['scope_note'], '', m['core_question'], '']
+    for part in m.get('introduction', []):
+        out += [part['text'], '']
+        out += [f"{ref['title']}：{ref['url']}" for ref in part.get('references', [])]
+    out += ['', '## 学习目标']
     for g in book['goals']:
         out += [f'- {g["description"]}；观察方式：{g["evidence"]}']
     out += ['', '## 原书地图']
@@ -336,13 +447,32 @@ def book_markdown(book):
     def orientation(items):
         for v in items:
             out.extend([f'### {v["title"]}', f'归属：{v["kind"]}', v.get('basis', '')])
-            out.extend(f'- {i["label"]}：{i["text"]}（{cite(i["source_ids"])}）' for i in v['items'])
+            labels = {}
+            for item in v['items']:
+                prefix = ''
+                if v['type'] in ('mindmap', 'causal'):
+                    labels[item['id']] = item['label']
+                    if item.get('parents'):
+                        prefix = '、'.join(labels[x] for x in item['parents']) + ' → ' + item.get('relation','下分') + ' → '
+                elif item.get('people'):
+                    prefix = '、'.join(item['people']) + '：'
+                out.append(f"- {prefix}{item['label']}：{item['text']} {item.get('detail','')}（{cite(item['source_ids'])}）")
+            if v.get('loop_label'):
+                out.append(v['loop_label'])
     orientation(book.get('orientation', []))
     for l in book['lessons']:
         out += ['', f'## {l["title"]}', l['question'], '']
+        for chapter in book['chapters']:
+            if chapter['id'] in l['chapter_ids'] and chapter.get('guide') and next(x for x in book['lessons'] if chapter['id'] in x['chapter_ids'])['id']==l['id']:
+                guide=chapter['guide']
+                out += ['### 本章导读（依据原书转述）', *guide['paragraphs']]
+                out += [f'{i+1}. {step["label"]}：{step["text"]}' for i,step in enumerate(guide['steps'])]
         orientation(l.get('orientation', []))
         for s in l['sections']:
-            out += [f'### {s["title"]}', f'归属：{s["kind"]}', '', *s['paragraphs'], cite(s['source_ids']), s.get('basis', ''), '']
+            out += [f'### {s["title"]}']
+            for text,kind in zip(s['paragraphs'],s.get('paragraph_kinds',[s['kind']]*len(s['paragraphs']))):
+                out += [f'归属：{kind}', '\n'.join('> '+line for line in text.splitlines()) if kind=='quote' else text]
+            out += [cite(s['source_ids']),s.get('basis',''),'']
         for e in l.get('examples', []):
             out += [f'### {e["title"]}', f'归属：{e["origin"]}', *e['paragraphs'], cite(e['source_ids']), '']
         for v in l.get('visuals', []):
@@ -356,10 +486,20 @@ def book_markdown(book):
     return '\n\n'.join(out)
 
 
+def validate_quotes(book, reader):
+    for lesson in book['lessons']:
+        for section in lesson['sections']:
+            for text,kind in zip(section['paragraphs'],section.get('paragraph_kinds',[])):
+                if kind=='quote' and reader is not None:
+                    evidence='\n'.join('\n'.join(reader[s['source_id']]['paragraphs'][s['start_paragraph']-1:s['end_paragraph']]) for s in section['source_spans'])
+                    require(re.sub(r'\s+','',text) in re.sub(r'\s+','',evidence), '原文摘录与指定来源文字不一致')
+
+
 def render_page(book, state, reader=None, namespace=None, cloud_sync=False):
     """Render trusted assets; uploaded HTML/JavaScript is never a template."""
     rev = validate(book)
     validate_session(state, book)
+    validate_quotes(book, reader)
     payload = canonical({'book': book, 'revision': rev, 'session': state,
                          'source_reader': reader, 'storage_namespace': namespace, 'cloud_sync': cloud_sync})
     payload = payload.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
@@ -393,7 +533,7 @@ def build(book, out, state=None, source=None, reader=None):
     save(out / 'book.json', book)
     save(out / 'session.json', state)
     (out / '学习记录.md').write_text(notes_markdown(book, state), encoding='utf-8')
-    (out / '使用说明.txt').write_text(('本包内嵌抽取原文，仅供私人核对，请勿随技能公开发布。\n' if reader is not None else '本包未附原文，来源按钮提供定位提示。\n') + '打开 index.html 离线学习。页面提供阅读、原文核对、笔记和进度记录；需要答疑时直接在 AI 对话中提出。\n笔记自动保存在当前浏览器；换设备、移动文件或交回老师前，请导出学习记录 JSON。\n老师用 merge 导入记录，回答后重建学习包；网页可导入返回的 session.json，历史按事件合并。\n阅读标记不表示掌握。原文阅读器显示抽取文本，不保留图片和原版排版；book.json 与 book.md 是同一讲解的两种形式。\n修订内容后，旧观察保留为历史；本地笔记不会因修订被删除。\n', encoding='utf-8')
+    (out / '使用说明.txt').write_text(('本包内嵌抽取原文，仅供私人核对，请勿随技能公开发布。\n' if reader is not None else '本包未附原文，来源按钮提供定位提示。\n') + '打开 index.html，点击“开始 / 继续学习”。从问题进入讲解，按需展开提示与参考思路，记下自己的理解，再用“下一讲”前进；最后一讲提供回顾与回看入口。日常学习无需打开 Agent，也不调用模型。\n笔记与阅读位置自动保存在当前浏览器，下次直接在包内继续。换设备、移动文件或备份时可导出学习记录 JSON，并在新页面导入。\n如主动请求额外答疑或内容修订，可再联系制作学习包的 Agent；这不是继续学习的必要步骤。旧版对话记录仍可导入，历史按事件合并。\n阅读标记和查看参考思路不表示掌握。原文阅读器显示抽取文本，不保留图片和原版排版；book.json 与 book.md 是同一讲解的两种形式。\n修订内容后，旧观察保留为历史；本地笔记不会因修订被删除。\n', encoding='utf-8')
     notice = ROOT / 'LICENSE'
     if notice.exists():
         (out / '来源与许可.txt').write_text(notice.read_text(encoding='utf-8'), encoding='utf-8')
@@ -422,7 +562,7 @@ def main():
         if name == 'merge':
             p.add_argument('--incoming', required=True)
         if name == 'record':
-            p.add_argument('--type', required=True, choices=sorted(TYPES))
+            p.add_argument('--type', required=True, choices=sorted(TYPES-{'annotation'}))
             p.add_argument('--lesson', required=True)
             p.add_argument('--goal')
             p.add_argument('--text', default='')
@@ -479,7 +619,7 @@ def main():
                       'unanswered_questions': [e for e in state['events'] if e['type'] == 'question' and e['id'] not in answered],
                       'current_observations': [e for e in state['events'] if e['type'] == 'observation' and e['revision'] == rev],
                       'historical_events': sum(e['revision'] != rev for e in state['events']),
-                      'notes': [e for e in state['events'] if e['type'] == 'note'],
+                      'notes': [e for e in state['events'] if e['type'] in ('note','annotation')],
                       'recent_events': state['events'][-12:]}
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
