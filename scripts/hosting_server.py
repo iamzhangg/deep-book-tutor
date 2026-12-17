@@ -6,7 +6,6 @@ Only structured learning data is accepted; pages use this installation's assets.
 import argparse
 import contextlib
 import hashlib
-import html
 import io
 import json
 import re
@@ -23,18 +22,17 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from hosting_common import MAX_REQUEST, base_url, private_write, render, require, slug
 import tutor
+import hosting_views as views
+from hosting_views import BRAND, TAGLINE, GITHUB
 
-BRAND = 'Giometry · 几何书屋'
-TAGLINE = 'A Reading Room by Gio'
-GITHUB = 'https://github.com/iamzhangg/deep-book-tutor'
 RECORD_LIMIT = 2 * 1024**2
 USER_RECORD_LIMIT = 5 * 1024**2
 PUBLIC_FILES = ('LICENSE', 'SKILL.md', 'agents/openai.yaml', 'assets/tutor.js', 'assets/tutor.css',
+                'assets/room.css', 'assets/room.js', 'assets/room.webp', 'scripts/hosting_views.py',
                 'assets/reader.html', 'assets/reader.css', 'scripts/tutor.py', 'scripts/extract_source.py',
                 'scripts/hosting_common.py', 'scripts/publish.py', 'scripts/hosting_server.py',
                 'references/data-contract.md', 'references/narrative.md', 'references/production.md',
                 'references/teaching.md', 'references/hosting.md', 'references/hosting-server.md')
-SITE_STYLE = '''*{box-sizing:border-box}html{-webkit-text-size-adjust:100%;color-scheme:light}body{font:17px/1.8 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#28352f;background:#faf9f5;max-width:900px;margin:auto;padding:28px max(20px,env(safe-area-inset-left))}h1{font-size:clamp(26px,5vw,38px);line-height:1.4}h2{font-size:26px}input,button{font:inherit;display:block;width:100%;min-height:44px;margin:10px 0 20px;padding:10px;border:1px solid #9baba1;border-radius:8px}input{background:white;color:#28352f}button{background:#234d40;color:white;cursor:pointer}a{color:#245e4d;overflow-wrap:anywhere}a:focus-visible,button:focus-visible,input:focus-visible{outline:3px solid #b27e33;outline-offset:3px}form{max-width:560px}p,li,pre{overflow-wrap:anywhere}pre{white-space:pre-wrap;background:#eeeee6;padding:16px;border-radius:8px}nav{display:flex;flex-wrap:wrap;gap:14px;margin:20px 0}nav a{min-height:44px;display:inline-flex;align-items:center}.cards{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr));gap:16px}.cards li{padding:20px;border:1px solid #d3d9cf;border-radius:12px;background:white}.cards a{display:block;padding:8px 0}.muted{color:#5b6a60}small{display:block}'''
 
 
 class BookNotFound(Exception):
@@ -350,7 +348,7 @@ def handler(store):
             super().setup()
             self.connection.settimeout(20)
 
-        def send(self, status, body, mime='application/json', extra=None, user='*'):
+        def send(self, status, body, mime='application/json', extra=None, user='*', room=False):
             if isinstance(body, dict):
                 body = json.dumps(body, ensure_ascii=False).encode()
             if isinstance(body, str):
@@ -361,13 +359,15 @@ def handler(store):
                 status, body, mime = 429, b'Daily transfer budget reached.', 'text/plain'
                 extra = None
             self.send_response(status)
-            self.send_header('Content-Type', mime + '; charset=utf-8')
+            self.send_header('Content-Type', mime if mime in ('image/webp', 'application/zip') else mime + '; charset=utf-8')
             self.send_header('Content-Length', str(len(body)))
-            self.send_header('Cache-Control', 'private, no-store')
+            art = mime == 'image/webp'
+            self.send_header('Cache-Control', 'public, max-age=31536000, immutable' if art else 'private, no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header('Referrer-Policy', 'same-origin')
             self.send_header('X-Robots-Tag', 'noindex, nofollow, noarchive')
-            self.send_header('Content-Security-Policy', "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+            images = "data: 'self'" if mime == 'text/html' and room else "data:"
+            self.send_header('Content-Security-Policy', f"default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src {images}; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
             self.end_headers()
@@ -408,9 +408,8 @@ def handler(store):
             token = cookie.get('dbt_session')
             return store.session_user(token.value) if token else None
 
-        def form_page(self, title, content, status=200, user='*'):
-            self.send(status, f'''<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{BRAND} · {title}</title>
-            <style>{SITE_STYLE}</style><h1>{BRAND}</h1><p lang="en">{TAGLINE}</p><nav><a href="{prefix}/">我的书架</a><a href="{prefix}/skill">了解与安装 Skill</a></nav><h2>{title}</h2>{content}</html>''', 'text/html',user=user)
+        def room(self, body, status=200, user='*'):
+            self.send(status, body, 'text/html', user=user, room=True)
 
         def records_user(self):
             user=self.reader()
@@ -434,19 +433,10 @@ def handler(store):
                     return self.send(200,result,extra={'ETag':etag},user=user['id'])
                 if p == '/skill/download':
                     return self.send(200,skill_archive(),'application/zip',{'Content-Disposition':'attachment; filename="deep-book-tutor.zip"'})
+                if p == views.ART_PATH:
+                    return self.send(200, views.ART, 'image/webp')
                 if p == '/skill':
-                    return self.form_page('在学习包里逐步读懂一本书', f'''<p>Deep Book Tutor 让 Agent 阅读原书并制作完整学习包，把老师式讲解、提示、自查参考思路和回顾写在包内。交付后直接在学习包里学，无需再次打开 Agent 陪读或持续调用模型。几何书屋让你在电脑、手机和平板上接着读。</p>
-                    <nav><a href="{prefix}/skill/download">下载当前 Skill（ZIP）</a><a href="{GITHUB}" rel="noopener noreferrer">查看 Gio 的 GitHub 项目</a></nav>
-                    <h3>一、在电脑上安装</h3><p>下载并解压，保留完整 deep-book-tutor 文件夹，不要只复制 SKILL.md。将文件夹交给支持 Skill 和本地文件的 Agent，告诉它：</p><pre>请安装这个 deep-book-tutor Skill，并检查 Python 运行环境。</pre>
-                    <p>支持项目技能的 Agent 可放入项目的 .agents/skills/deep-book-tutor/；其他 Agent 按其技能安装方式操作。安装后在新对话中确认技能可用。GitHub 提供源码和说明，本站 ZIP 是当前书屋配套版本。</p>
-                    <h3>二、把原书交给 Agent</h3><pre>使用 deep-book-tutor 沿原书主线制作完整学习包，把讲解、提示和回顾写在包内。交付入口即可，我会在包内逐步学习。我需要在几何书屋跨设备阅读。</pre>
-                    <p>第一次交书时，如果你没有说明阅读设备，Agent 会问“你需要在手机、平板等其他移动设备上阅读吗？”选择“需要”后才逐步询问邀请码或自己的空间，每次只问当前所需的一题；选择电脑阅读或以后再说，就先制作本地学习包。路径确定后，还会问这次选择是“保存为以后默认”还是“仅用于这本书”。</p>
-                    <p>保存默认后，下本书会说明正在沿用的阅读方式，不会自动重问。想临时改变，可说“这本书改用电脑阅读”；选择“仅用于这本书”会保留之前的默认。若从未保存默认，下本书会重新询问。也可随时说“查看阅读偏好”“以后都改用电脑阅读”或“清除阅读偏好，以后重新问我”。偏好保存在电脑的私人目录，换电脑不会自动同步；保存阅读方式不代表以后每本书都自动上传。</p>
-                    <h3>三、连接自己的书架</h3><p>用邀请码注册，登录后点击“连接读书 Skill”，下载个人发布配置并私下交给电脑 Agent。然后让它上传已制作的学习包。配置含个人权限，不要公开分享。</p>
-                    <h3>四、在学习包里开始与继续</h3><p>交付后只有一个学习入口：使用书屋时打开本书链接，离线使用时打开“书名-学习包.html”。制作时的数据和校验文件由 Agent 保留，无需你逐个处理。</p><p>打开书籍后点击“开始 / 继续学习”，阅读每讲的讲解与回顾，按需展开提示和参考思路，用“下一讲”前进，也可回看和记笔记。最后一讲提供全书或本包回顾及目标自查，日常学习不需要把记录交回 Agent。</p>
-                    <p>在其他设备的浏览器登录同一账号，打开同一本书。联网时笔记、阅读标记和上次位置自动同步；看到“已同步到书屋”后再换设备。断网时已打开页面可继续记录，恢复网络后重试；首次打开网页仍需联网。</p>
-                    <p>手机和平板无需安装 Skill。支持现代浏览器与触控、横竖屏；旧版浏览器或受限的应用内浏览器可改用系统浏览器。只有主动需要额外答疑或修订时，才再次联系制作学习包的 Agent。</p>
-                    <nav><a href="{prefix}/register">有邀请码，注册账号</a><a href="{prefix}/login">登录书屋</a></nav>''')
+                    return self.room(views.guide(prefix, bool(self.reader())))
                 if p == '/v1/status':
                     user = self.api_user()
                     if not user:
@@ -455,34 +445,29 @@ def handler(store):
                         used, count = c.execute('SELECT coalesce(sum(size),0),count(*) FROM books WHERE user=?', (user['id'],)).fetchone()
                     return self.send(200, {'user_id': user['id'], 'bytes_used': used, 'bytes_limit': user['quota'], 'books': count,
                                            'book_limit': user['books'], 'storage_policy': store.storage_policy()})
-                if p == '/login':
-                    action = html.escape(prefix + '/login', quote=True)
-                    return self.form_page('登录', f'''<form method="post" action="{action}"><label>邮箱或原有账号<input name="user" autocomplete="username" maxlength="254" required></label><label>密码<input name="password" type="password" autocomplete="current-password" maxlength="128" required></label><button>登录</button></form><a href="{prefix}/register">有邀请码？注册账号</a>''')
-                if p == '/register':
-                    return self.form_page('邀请码注册', f'''<p>邮箱仅作为登录账号，目前不验证邮箱归属，也不发送邮件。</p><form method="post" action="{prefix}/register">
-                    <label>邮箱<input type="email" name="email" autocomplete="username" maxlength="254" required></label>
-                    <label>密码（至少 6 位）<input type="password" name="password" autocomplete="new-password" minlength="6" maxlength="128" required></label>
-                    <label>确认密码<input type="password" name="confirmation" autocomplete="new-password" minlength="6" maxlength="128" required></label>
-                    <label>邀请码<input name="invite" autocomplete="off" maxlength="200" required></label><button>注册</button></form><a href="{prefix}/login">已有账号，去登录</a>''')
+                if p in ('/login', '/register'):
+                    return self.room(views.entry(prefix, p[1:]))
                 user = self.reader()
                 if not user:
                     return self.send(303, '', extra={'Location': prefix + '/login'})
                 if p == '/connect':
-                    return self.form_page('连接读书 Skill', f'''<p>下载个人发布配置，私下交给电脑上装有 Skill 的 Agent，便可上传学习包到你的书架。文件含上传权限，请勿分享给其他人。</p>
-                    <p>每次生成会使旧发布配置失效；阅读账号和书籍不变。下载失败可重新生成。</p><form method="post" action="{prefix}/connect"><label>确认登录密码<input type="password" name="password" autocomplete="current-password" maxlength="128" required></label><button>生成并下载发布配置</button></form><a href="{prefix}/">返回书架</a>''')
+                    return self.room(views.entry(prefix, 'connect'), user=user['id'])
                 if p == '/':
                     with store.db() as c:
-                        rows = c.execute('SELECT slug,title FROM books WHERE user=? ORDER BY title', (user['id'],)).fetchall()
-                    links = ''.join(f'<li><a href="{prefix}/books/{r["slug"]}/">{html.escape(r["title"])}</a></li>' for r in rows)
-                    capacity = ('空间不足时，上传新书会自动移除最早上传的旧书；更新不改变先后顺序。请保留电脑上的学习包和导出的笔记。'
-                                if store.storage_policy() == 'oldest' else '空间满后停止上传，保留现有书籍。')
-                    return self.form_page('我的书架',f'''<p>{capacity}</p><ul class="cards">{links}</ul><p>登录同一账号后，笔记、阅读标记与上次阅读位置可跨设备同步。记录仍保留本地副本，也可导出备份；首次打开需要联网。</p><nav><a href="{prefix}/connect">连接读书 Skill</a></nav><form method="post" action="{prefix}/logout"><button>退出登录</button></form>''',user=user['id'])
+                        rows = c.execute('''SELECT b.slug,b.title,b.size,b.first_uploaded,r.cursor
+                                            FROM books b LEFT JOIN learning_records r
+                                            ON b.user=r.user AND b.book_id=r.book_id
+                                            WHERE b.user=? ORDER BY b.first_uploaded DESC,b.title''',
+                                         (user['id'],)).fetchall()
+                    return self.room(views.shelf(prefix, user, rows, store.storage_policy() == 'oldest'),
+                                     user=user['id'])
                 if p.startswith('/books/') and p.endswith('/'):
                     name = slug(p[7:-1])
                     with store.db() as c:
                         row = c.execute('SELECT page FROM books WHERE user=? AND slug=?', (user['id'], name)).fetchone()
                     if row:
                         return self.send(200, bytes(row['page']), 'text/html', user=user['id'])
+                    return self.room(views.entry(prefix, 'missing'), status=404, user=user['id'])
                 self.send(404, {'error': '书目不存在'})
             except BookNotFound:
                 self.send(404, {'error':'书目不存在'})
@@ -507,7 +492,7 @@ def handler(store):
                     values = parse_qs(self.body().decode(), max_num_fields=4)
                     if p == '/register':
                         store.register(values['email'][0], values['password'][0], values['confirmation'][0], values['invite'][0].strip())
-                        return self.form_page('注册成功', f'<p>请使用刚才的邮箱和密码登录。登录后可在书架中连接读书 Skill。</p><a href="{prefix}/login">前往登录</a>')
+                        return self.room(views.entry(prefix, 'success'))
                     user = self.reader()
                     require(user is not None, '请先登录')
                     profile = store.connection_profile(user['id'], values['password'][0])
@@ -547,8 +532,12 @@ def handler(store):
             except (ValueError, KeyError, TypeError, IndexError, RecursionError) as e:
                 message = str(e) if isinstance(e, ValueError) and not isinstance(e, json.JSONDecodeError) else '请求数据无效'
                 if urlsplit(self.path).path in (prefix + '/login', prefix + '/logout', prefix + '/register', prefix + '/connect'):
-                    back = '/register' if urlsplit(self.path).path == prefix + '/register' else '/login'
-                    self.form_page('操作未完成', '<p>' + html.escape(message) + '</p><p>请检查输入；若当前应用隐藏了网页来源，请在 Safari 或系统浏览器中打开。</p><a href="' + html.escape(prefix + back, quote=True) + '">返回</a>', status=400)
+                    route = urlsplit(self.path).path[len(prefix)+1:]
+                    if route == 'logout' or (route == 'connect' and not self.reader()):
+                        route = 'login'
+                    if message in ('来源不匹配', '请从本站网页提交'):
+                        message += '。请在系统浏览器中重新打开书屋。'
+                    self.room(views.entry(prefix, route, message), status=400)
                 else:
                     self.send(400, {'error': message})
             except sqlite3.IntegrityError:

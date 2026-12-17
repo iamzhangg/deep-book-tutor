@@ -1,5 +1,28 @@
 /* The page and the setting previews share the same colour tokens. */
-:root, [data-palette="warm-paper"] {
+:root {
+  --font-body: "Songti SC","Noto Serif SC","Microsoft YaHei",serif;
+  --font-display: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+
+/* Keep explicit warm-paper preferences compatible with earlier books. */
+:root, [data-palette="midnight"] {
+  --ink: #1c293c;
+  --muted: #5a687c;
+  --paper: #f9f8f4;
+  --line: #d6dee9;
+  --red: #213b60;
+  --blue: #315579;
+  --gold: #93703c;
+  --white: #fff;
+  --shadow: 0 12px 36px #15253c22;
+  --bg: var(--paper);
+  --surface: #eff2f6;
+  --surface-strong: #fdfcf9;
+  --tint-accent: #e1e9f4;
+  --button-text: #fff;
+}
+
+html[data-theme="warm-paper"], [data-palette="warm-paper"] {
   --ink: #202d2a;
   --muted: #606d68;
   --paper: #fdfdfa;
@@ -9,8 +32,6 @@
   --gold: #508274;
   --white: #fff;
   --shadow: 0 12px 36px #302c2620;
-  --font-body: "Songti SC","Noto Serif SC","Microsoft YaHei",serif;
-  --font-display: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
   --bg: #fdfdfa;
   --surface: #f1f5f2;
   --surface-strong: #fdfdfa;
