@@ -86,8 +86,10 @@ def field(label, name, placeholder, symbol='lock', kind='password', autocomplete
         maxlength="{limit}" minlength="{minimum}">{reveal}</div></div>'''
 
 
-def entry(prefix, route, error=''):
+def entry(prefix, route, error='', return_book=''):
     guide = f'<a class="guide-link" href="{prefix}/skill">{icon("book")}安装与使用指南{icon("external")}</a>'
+    if route == 'login':
+        guide = f'<a class="guide-link" href="{prefix}/plaza">书屋广场</a>' + guide
     alert = f'<p role="alert">{escape(error)}</p>' if error else ''
     if route == 'missing':
         title = '找不到这本书'
@@ -118,6 +120,8 @@ def entry(prefix, route, error=''):
             fields = (field('邮箱或原有账号', 'user', '输入邮箱或账号', 'mail', 'text', 'username', 254)
                       + field('密码', 'password', '输入登录密码'))
             switch = f'<a href="{prefix}/register" aria-label="有邀请码？注册账号">有邀请码？<strong>注册账号</strong></a>'
+        if route == 'login' and return_book:
+            fields += f'<input type="hidden" name="return_book" value="{escape(return_book)}">'
         action = icon('download' if route == 'connect' else 'arrow')
         content = f'''<h1>{title}</h1><p class="lead">{intro}</p>{alert}
             <form method="post" action="{prefix}/{route}">{fields}
@@ -137,6 +141,7 @@ def header(prefix, member, guide=False):
         links = f'''<a href="{prefix}/skill">{icon('book')}使用指南</a>
             <a href="{prefix}/connect">{icon('link')}连接读书 Skill</a>
             <form method="post" action="{prefix}/logout"><button title="退出登录" aria-label="退出登录">{icon('exit')}</button></form>'''
+    links = f'<a href="{prefix}/plaza">书屋广场</a>' + links
     return f'<header class="bar"><div class="wrap">{brand(prefix)}<nav>{links}</nav></div></header>'
 
 
@@ -162,7 +167,7 @@ def guide(prefix, member):
         </div></section>
         <div class="manual"><nav aria-label="使用步骤">
           <h2>安装与使用指南</h2><a href="#install">01　安装 Skill</a><a href="#make">02　制作学习包</a>
-          <a href="#connect">03　连接书架</a><a href="#read">04　开始阅读</a></nav>
+          <a href="#connect">03　连接书架</a><a href="#read">04　开始阅读</a><a href="#plaza">05　书屋广场</a></nav>
         <article>
           <section id="install"><h2>在电脑上安装 Skill</h2>
           <p>解压本站配套的 ZIP，把完整的 <code>deep-book-tutor</code> 文件夹交给支持 Skill 和本地文件的 Agent，然后发送下面这句话。</p>
@@ -178,6 +183,10 @@ def guide(prefix, member):
           <p>打开本书链接，或在电脑上打开“书名-学习包.html”。选择“开始 / 继续学习”，逐讲阅读、回看原文和记录想法。遇到难点可展开提示与参考思路，最后一讲提供回顾和目标自查。</p>
           <p>首次打开书屋页面需要联网。等页面显示“已同步到书屋”，再在另一台设备登录同一账号，打开这本书。断网时已打开的页面仍可记录，恢复联网后会重试。</p>
           <p>遇到内置浏览器限制时，请换用系统浏览器。日常学习无需重复打开 Agent，需要答疑或修改学习包时再联系它。</p></section>
+          <section id="plaza"><h2>浏览与分享学习包</h2>
+          <p>从“书屋广场”找到感兴趣的版本即可阅读。登录后可以收藏到书架、做笔记并同步进度。每个版本的学习记录相互独立。</p>
+          <p>上传的书默认仅自己可见。想匿名分享时，在书架点“分享到广场”，预览后决定是否附上原文，确认有权公开再提交。讲解中已有的摘录也会分享。</p>
+          <p>撤下会关闭公开入口，已收藏的用户仍可阅读原版本。私人包更新不会自动发布，需先撤下旧版再分享新版。</p></section>
         </article></div></main>''' + footer())
 
 
@@ -189,21 +198,58 @@ def book_time(row):
     return None
 
 
-def book_card(prefix, row):
+def action_form(prefix, action, ident, label, warning=''):
+    form = f'''<form method="post" action="{prefix}/{action}/{ident}">
+        <button class="text-link">{label}</button></form>'''
+    if warning:
+        return f'<details><summary>{label}</summary><p>{warning}</p>{form}</details>'
+    return form
+
+
+def withdraw(prefix, ident):
+    return action_form(prefix, 'withdraw', ident, '撤下分享', '已收藏的读者仍可阅读此版本。')
+
+
+def book_card(prefix, row, public=False, member=False):
     title = escape(row['title'])
     color = sha256(row['slug'].encode()).digest()[0] % 6
     date = book_time(row)
     when = f'<time datetime="{date.isoformat()}">{date:%Y.%m.%d}</time>' if date else ''
     label = '上次阅读' if row['cursor'] else '上架'
-    return f'''<li data-read="{date.timestamp() if row['cursor'] else 0}"><a class="book" href="{prefix}/books/{escape(row['slug'])}/">
+    ident = escape(row['slug'])
+    route = 'shared' if public or row['saved'] else 'books'
+    info = ''
+    stars = 0
+    if public:
+        label = '分享于'
+        stars = row['stars']
+        model = f'<span>生成模型 · {escape(row["model"])}</span>' if row['model'] else ''
+        info = f'<span>{escape(row["author"])}</span>{model}<span>{stars} 人收藏 · {"含原文" if row["original"] else "仅讲解"}</span>'
+        if row['mine']:
+            action = withdraw(prefix, ident)
+        elif row['saved']:
+            action = f'<a href="{prefix}/">已收藏 · 我的书架</a>'
+        elif member:
+            action = action_form(prefix, 'collect', ident, '收藏到书架')
+        else:
+            action = f'<a href="{prefix}/login/{ident}">登录后收藏</a>'
+    elif row['saved']:
+        info = '<span>广场收藏' + ('' if row['visible'] else ' · 已撤下') + '</span>'
+        action = action_form(prefix, 'remove', ident, '取消收藏',
+                             '若分享已撤下，取消后将无法再打开此版本。')
+    elif row['live']:
+        action = withdraw(prefix, row['live'])
+    else:
+        action = f'<a href="{prefix}/share/{ident}">分享到广场</a>'
+    return f'''<li data-stars="{stars}" data-read="{date.timestamp() if row['cursor'] else 0}"><a class="book" href="{prefix}/{route}/{ident}/">
         <div class="binding tone-{color}" aria-hidden="true">
             <span>GIOMETRY</span><b>{title}</b><i></i>
-        </div><div class="caption"><h3>{title}</h3>
+        </div><div class="caption"><h3>{title}</h3>{info}
         <span>{label if when else "学习包"} {when}</span></div>
-        </a></li>'''
+        </a><div class="book-action">{action}</div></li>'''
 
 
-def shelf(prefix, user, rows, oldest):
+def shelf(prefix, user, rows, oldest, detached=()):
     policy = ('空间不足时，上传新书会自动移除最早上传的旧书。更新不改变顺序，请保留电脑上的学习包和导出的笔记。'
               if oldest else '空间满后停止上传，保留现有书籍。')
     used = sum(row['size'] for row in rows)
@@ -217,18 +263,9 @@ def shelf(prefix, user, rows, oldest):
         action = '继续阅读' if recent else '打开书籍'
         hero = f'''<span class="overline">{icon("mark")}{kicker}</span>
             <h1>{escape(featured["title"])}</h1>
-            <a class="paper" href="books/{escape(featured["slug"])}/">{action} {icon("arrow")}</a>'''
+            <a class="paper" href="{"shared" if featured["saved"] else "books"}/{escape(featured["slug"])}/">{action} {icon("arrow")}</a>'''
         cards = ''.join(book_card(prefix, row) for row in rows)
-        collection = f'''<section class="collection"><div class="tools">
-            <h2>我的书架 <span role="status">{total} 本</span></h2>
-            <div class="filters" hidden>
-              <label>{icon('search')}<input type="search" aria-label="搜索书名" placeholder="搜索书名"></label>
-              <select aria-label="书架排序"><option value="new">最新上架</option>
-              <option value="recent">最近阅读</option><option value="name">书名顺序</option></select>
-              <div class="views"><button type="button" aria-label="封面视图" aria-pressed="true">{icon('grid')}</button>
-              <button type="button" aria-label="列表视图" aria-pressed="false">{icon('list')}</button></div>
-            </div></div><ul class="books">{cards}</ul>
-            <div class="nothing" hidden>没有找到匹配的书籍<button class="text-link">清空搜索</button></div></section>'''
+        collection = catalogue(cards, total)
     else:
         hero = f'''<span class="overline">{TAGLINE}</span><h1>欢迎来到几何书屋</h1>
             <p>书架上还没有书。连接读书 Skill，就能在这里打开电脑上做好的学习包。</p>
@@ -237,10 +274,60 @@ def shelf(prefix, user, rows, oldest):
             <ol><li><b>在电脑上制作学习包</b>安装 Deep Book Tutor，把原书交给 Agent。</li>
             <li><b>下载个人配置</b>点“连接读书 Skill”，将配置私下交给 Agent。</li>
             <li><b>上传后打开书架</b>让 Agent 发布学习包，刷新书架即可阅读。</li></ol></section>'''
+    for item in detached:
+        collection += f'<div class="orphan">仍在广场 · {escape(item["title"])}{withdraw(prefix, item["id"])}</div>'
+    uploads = sum(not row['saved'] for row in rows)
     return document(prefix, '我的书架', 'shelf', header(prefix, True) + f'''
         <main class="wrap"><section class="banner"><div>{hero}</div></section>{collection}
         <aside class="storage">
           <div><b>书架空间</b><progress max="{user['quota']}" value="{used}"></progress>
-          <span>{used/1048576:.2f} / {user['quota']/1048576:g} MiB　·　{total} / {user['books']} 本</span></div>
+          <span>{used/1048576:.2f} / {user['quota']/1048576:g} MiB　·　{uploads} / {user['books']} 本</span></div>
           <p>{policy}</p><p>首次打开需要联网。登录同一账号可同步笔记、阅读标记和上次阅读位置，记录也可导出备份。</p>
         </aside></main>''' + footer())
+
+
+def catalogue(cards, total, public=False):
+    title = '全部分享' if public else '我的书架'
+    search = '搜索书名或作者' if public else '搜索书名'
+    options = ('<option value="new">最新分享</option><option value="stars">最多收藏</option>'
+               if public else '<option value="new">最新上架</option><option value="recent">最近阅读</option><option value="name">书名顺序</option>')
+    return f'''<section class="collection"><div class="tools">
+            <h2>{title} <span role="status">{total} 本</span></h2>
+            <div class="filters" hidden>
+              <label>{icon('search')}<input type="search" aria-label="{search}" placeholder="{search}"></label>
+              <select aria-label="{title}排序">{options}</select>
+              <div class="views"><button type="button" aria-label="封面视图" aria-pressed="true">{icon('grid')}</button>
+              <button type="button" aria-label="列表视图" aria-pressed="false">{icon('list')}</button></div>
+            </div></div><ul class="books">{cards}</ul>
+            <div class="nothing" hidden>没有找到匹配的书籍<button class="text-link">清空搜索</button></div></section>'''
+
+
+def plaza(prefix, rows, uid):
+    cards = ''.join(book_card(prefix, row, True, bool(uid)) for row in rows)
+    intro = '收藏到书架，随时接着读。' if uid else '无需登录即可阅读。登录后可收藏、记笔记和同步进度。'
+    content = catalogue(cards, len(rows), True) if rows else '<section class="onboard"><h2>还没有公开分享</h2><p>登录后，从我的书架选择一本学习包分享。</p></section>'
+    return document(prefix, '书屋广场', 'shelf plaza', header(prefix, bool(uid), True) + f'''
+        <main class="wrap"><section class="banner"><div><span class="overline">{icon("book")}读者分享</span>
+        <h1>书屋广场</h1><p>{intro}</p></div></section>{content}</main>''' + footer())
+
+
+def confirm_share(prefix, name, meta, sha, attached):
+    path = f'{prefix}/share/{name}'
+    original = f'''<label><input type="checkbox" name="original" value="yes"> 包含学习包所附原书全文</label>
+        <a href="{path}/original" target="_blank" rel="noopener">预览含原文版本 ↗</a>''' if attached else '<p>当前上传版本未附原文，只能分享讲解与练习。</p>'
+    model = ' · ' + escape(meta['generated_by']) if meta.get('generated_by') else ''
+    return document(prefix, '分享到广场', 'shelf', header(prefix, True, True) + f'''
+        <main class="wrap share-panel"><span class="overline">匿名分享</span>
+        <h1>{escape(meta['title'])}</h1><p>{escape(meta['author'])}{model}</p>
+        <form method="post" action="{path}"><input type="hidden" name="sha" value="{sha}">
+        <p>所有人都能阅读，包括未登录的游客。讲解中的摘录仍会公开。你的笔记、作答和阅读进度不会分享。私人包更新不会改变此版本。</p>
+        <a href="{path}/preview" target="_blank" rel="noopener">预览讲解与练习 ↗</a>{original}
+        <p>撤下后，已收藏的读者仍可阅读分享时的全部内容，包括勾选的原文。</p>
+        <label><input type="checkbox" name="confirm" required value="yes"> 我已检查引用和个人信息，确认有权公开所选内容。</label>
+        <button class="primary">确认分享到广场</button></form>
+        <a href="{prefix}/">取消，返回书架</a></main>''' + footer())
+
+
+def notice(prefix, message):
+    return document(prefix, '分享提示', 'shelf', f'''<main class="wrap share-panel">
+        <h2>{escape(message)}</h2><a href="{prefix}/plaza">浏览书屋广场</a><a href="{prefix}/">我的书架</a></main>''')

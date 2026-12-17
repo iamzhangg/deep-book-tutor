@@ -537,3 +537,6 @@ h1{font-size:28px}
 .graph-level button{scroll-margin:10px}
 .graph-outline{overflow-wrap:anywhere}
 @media print{.graph-hint:not([hidden]){display:none}}
+
+.tutor-hero #start + form, .tutor-hero #start ~ a { display:inline-block; margin:8px 0 8px 12px }
+.tutor-hero #start ~ a { color:inherit; text-underline-offset:4px }

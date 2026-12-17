@@ -59,7 +59,7 @@
         year: 'numeric', month: '2-digit', day: '2-digit'
       }).replaceAll('/', '.');
     }
-    return { el, title, key: normalize(title), recent: Number(el.dataset.read) };
+    return { el, title, stars: Number(el.dataset.stars), key: normalize(title + (el.querySelector('.plaza .caption span')?.textContent || '')), recent: Number(el.dataset.read) };
   });
   function filter() {
     const term = normalize(search.value);
@@ -74,6 +74,7 @@
   function order() {
     const sorted = items.slice();
     if (sort.value === 'name') sorted.sort((a,b) => a.title.localeCompare(b.title, 'zh-CN'));
+    if (sort.value === 'stars') sorted.sort((a,b) => b.stars - a.stars);
     if (sort.value === 'recent') sorted.sort((a,b) => b.recent - a.recent);
     books.replaceChildren(...sorted.map(item => item.el));
   }

@@ -135,6 +135,10 @@ def validate(book, source=None):
     require(isinstance(meta, dict), 'book 必须是对象')
     for key in ('id', 'title', 'author', 'edition', 'genre', 'core_question', 'scope_note'):
         string(meta.get(key), 'book.' + key)
+    if 'generated_by' in meta:
+        model = meta['generated_by']
+        require(isinstance(model, str) and 0 < len(model.strip()) <= 80 and model == model.strip()
+                and model.isprintable(), '生成模型应为 1–80 字符的单行名称')
     if 'introduction' in meta:
         require(isinstance(meta['introduction'], list), 'book.introduction 必须是数组')
         for part in meta['introduction']:
@@ -495,13 +499,13 @@ def validate_quotes(book, reader):
                     require(re.sub(r'\s+','',text) in re.sub(r'\s+','',evidence), '原文摘录与指定来源文字不一致')
 
 
-def render_page(book, state, reader=None, namespace=None, cloud_sync=False):
+def render_page(book, state, reader=None, namespace=None, cloud_sync=False, shared=False, can_collect=False):
     """Render trusted assets; uploaded HTML/JavaScript is never a template."""
     rev = validate(book)
     validate_session(state, book)
     validate_quotes(book, reader)
     payload = canonical({'book': book, 'revision': rev, 'session': state,
-                         'source_reader': reader, 'storage_namespace': namespace, 'cloud_sync': cloud_sync})
+                         'source_reader': reader, 'storage_namespace': namespace, 'cloud_sync': cloud_sync, 'shared': shared, 'can_collect': can_collect})
     payload = payload.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
     css = (ROOT / 'assets/reader.css').read_text(encoding='utf-8') + '\n' + (ROOT / 'assets/tutor.css').read_text(encoding='utf-8')
     js = (ROOT / 'assets/tutor.js').read_text(encoding='utf-8')

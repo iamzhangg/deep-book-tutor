@@ -3,8 +3,9 @@
   'use strict';
   const payload = JSON.parse(document.getElementById('book-data').textContent);
   const {book, revision, session: embedded} = payload;
+  const guest = payload.shared && !payload.cloud_sync;
   const meta = book.book, key = payload.storage_namespace
-    ? `deep-book-tutor:v1:host:${payload.storage_namespace}:${meta.id}`
+    ? `deep-book-tutor:v1:host:${payload.shared?'shared:':''}${payload.storage_namespace}:${meta.id}`
     : `deep-book-tutor:v1:${meta.id}`;
   const $ = id => document.getElementById(id);
   const types = new Set(['note','review','position','question','answer','observation','annotation']);
@@ -15,8 +16,8 @@
   const lessons = new Map(book.lessons.map(l => [l.id,l]));
   const sources = new Map(book.sources.map(s => [s.id,s.locator]));
   let state, storageOK = true, current, view = 'overview', renderVersion=0;
-  const cloud = payload.cloud_sync === true && /^https?:$/.test(location.protocol) && /\/books\/[^/]+\/$/.test(location.pathname);
-  const syncURL = cloud ? location.pathname.replace(/\/books\/([^/]+)\/$/, '/v1/books/$1/records') : null;
+  const cloud = payload.cloud_sync === true && /^https?:$/.test(location.protocol) && /\/(?:books|shared)\/[^/]+\/$/.test(location.pathname);
+  const syncURL = cloud ? location.pathname.replace(/\/(books|shared)\/([^/]+)\/$/, '/v1/$1/$2/records') : null;
   const cursorKey = key+':cursor';
   let cursor=null, pendingCursor=null, cloudVersion=0, initialized=false, busy=false, dirty=false, etag='', syncTimer;
   let interacted=false, scrollIntent=false, restoringUntil=0, scrollTimer, noteTimer, saveNote=null, updateNote=null, resumeDone=false;
@@ -71,7 +72,7 @@
     for(const effect of status.getAnimations())effect.currentTime=0;
   };
   state = validate(embedded);
-  try {
+  if(!guest)try {
     const local = localStorage.getItem(key);
     if (local) state = merge(state,JSON.parse(local));
     localStorage.setItem(key,JSON.stringify(state));
@@ -82,14 +83,14 @@
   const active = () => state.events.filter(e=>e.revision === revision);
   const last = (type,id,all=false) => tail((all?state.events:active()).filter(e=>e.type===type && e.lesson_id===id).sort(order));
   const resumePosition = () => (cursor?.revision===revision && lessons.has(cursor.lesson_id) ? cursor.lesson_id : null) || tail(active().filter(e=>e.type==='position').sort(order))?.lesson_id || book.lessons[0].id;
-  try {
+  if(!guest)try {
     const saved=JSON.parse(localStorage.getItem(cursorKey)||'null');
     if(saved && validCursor(saved.cursor)) {cursor=saved.cursor;cloudVersion=saved.version||0;pendingCursor=saved.pending||null;}
   } catch { /* Keep malformed local data untouched; ordinary records still work. */ }
   current = resumePosition();
   function persist(next, changed=true) {
     validate(next);
-    if (storageOK) {
+    if (!guest && storageOK) {
       try {
         const raw = localStorage.getItem(key);
         if (raw) next = merge(next,JSON.parse(raw));
@@ -511,7 +512,7 @@
   function openOriginal(id=null){originalChapter=id;openView('original');}
   function originalView(root){
     if(!originalChapter){
-      root.append(el('h2','原文阅读'),el('p','按原书目录选择章节，直接阅读原文。选中文字可以记笔记。','intro'));
+      root.append(el('h2','原文阅读'),el('p',guest?'按原书目录选择章节，直接阅读原文。':'按原书目录选择章节，直接阅读原文。选中文字可以记笔记。','intro'));
       if(!payload.source_reader)root.append(el('p','这份学习包未包含原文，仍可继续阅读讲解。','muted'));
       const list=el('ol',undefined,'original-toc');list.id='original-toc';
       originalChapters.forEach(c=>{
@@ -605,6 +606,7 @@
     if(idx>0)actions.append(button('上一讲',()=>navigate(book.lessons[idx-1].id)));
     if(idx<book.lessons.length-1)actions.append(button('下一讲',()=>navigate(book.lessons[idx+1].id)));
     else actions.append(button('回到全书地图',()=>openView('overview')));root.append(actions);
+    if(guest)return;
     const note=el('div',undefined,'note-area');
     const review=el('input');review.type='checkbox';review.id='review-check';review.checked=!!last('review',l.id)?.value;
     review.addEventListener('change',()=>{add('review',l.id,{value:review.checked});renderNav();});
@@ -648,6 +650,7 @@
     });
   }
   function captureSelection(){
+    if(guest)return;
     if($('annotation-dialog').open)return;
     const target=annotationTarget(),selection=window.getSelection();
     if(!target||!selection?.rangeCount||selection.isCollapsed){hideSelection();return;}
@@ -793,22 +796,22 @@
   $('sources-toggle').onchange=()=>document.body.classList.toggle('show-sources',$('sources-toggle').checked);
   const palettes=$('theme').querySelectorAll('input');
   let savedPalette;
-  try{savedPalette=localStorage.getItem(key+':theme');}catch{}
+  if(!guest)try{savedPalette=localStorage.getItem(key+':theme');}catch{}
   const initialPalette=[...palettes].find(input=>input.value===savedPalette)||palettes[0];
   initialPalette.checked=true;
   document.documentElement.dataset.theme=initialPalette.value;
   $('theme').onchange=event=>{
     const value=event.target.value;
     document.documentElement.dataset.theme=value;
-    try{localStorage.setItem(key+':theme',value);}catch{}
+    if(!guest)try{localStorage.setItem(key+':theme',value);}catch{}
   };
   $('export').onclick=()=>{saveNote?.();download(meta.id+'-session.json',JSON.stringify({...state,...(cursor?{reading_cursor:cursor}:{})},null,2),'application/json');};
   $('export-md').onclick=()=>{saveNote?.();download(meta.id+'-notes.md',notes(),'text/markdown;charset=utf-8');};
   $('import').onchange=async e=>{try{const file=e.target.files[0];if(!file)return;saveNote?.();const incoming=JSON.parse((await file.text()).replace(/^\uFEFF/,''));persist(merge(state,incoming));if(validCursor(incoming.reading_cursor)){cursor=incoming.reading_cursor;pendingCursor={cursor,base_version:cloudVersion};saveCursor();scheduleSync();}render();if(storageOK)message('记录已合并，重复事件不会重复加入。');}catch(err){message('导入失败，原记录未改变：'+err.message);}finally{e.target.value='';}};
   $('close-source').onclick=()=>{if(typeof $('source-dialog').close==='function')$('source-dialog').close();else $('source-dialog').removeAttribute('open');};
-  window.addEventListener('storage',e=>{if(e.key===key && e.newValue){try{state=merge(state,JSON.parse(e.newValue));message('另一页面的记录已同步。正在编辑的笔记会在保存时合并。');renderNav();}catch(err){storageOK=false;message('同步冲突，请先导出当前记录：'+err.message);}}});
+  window.addEventListener('storage',e=>{if(!guest && e.key===key && e.newValue){try{state=merge(state,JSON.parse(e.newValue));message('另一页面的记录已同步。正在编辑的笔记会在保存时合并。');renderNav();}catch(err){storageOK=false;message('同步冲突，请先导出当前记录：'+err.message);}}});
   function validCursor(value){return value && typeof value==='object' && typeof value.id==='string' && typeof value.at==='string' && /^[a-f0-9]{64}$/.test(value.revision) && typeof value.lesson_id==='string' && /^(lesson-start|section-\d+-paragraph-\d+|takeaway)$/.test(value.anchor) && Number.isFinite(value.offset) && value.offset>=0 && value.offset<=1;}
-  function saveCursor(){try{localStorage.setItem(cursorKey,JSON.stringify({cursor,version:cloudVersion,pending:pendingCursor}));}catch{message('阅读位置暂不能保存在本机，请导出记录备份。');}}
+  function saveCursor(){if(guest)return;try{localStorage.setItem(cursorKey,JSON.stringify({cursor,version:cloudVersion,pending:pendingCursor}));}catch{message('阅读位置暂不能保存在本机，请导出记录备份。');}}
   function setCursor(anchor,offset){
     if(cursor?.revision===revision && cursor.lesson_id===current && cursor.anchor===anchor && Math.abs(cursor.offset-offset)<.02)return;
     cursor={id:uid(),at:new Date().toISOString(),revision,lesson_id:current,anchor,offset};
@@ -903,10 +906,39 @@
   document.addEventListener('visibilitychange',()=>{if(document.hidden){saveNote?.();captureCursor();if(dirty||pendingCursor)syncNow();}else if(cloud)syncNow();});
   window.addEventListener('pagehide',()=>{saveNote?.();captureCursor();if(dirty||pendingCursor)syncNow();});
   window.addEventListener('online',()=>{if(cloud)syncNow();});
+  if(guest){
+    const preview=/\/share\/[^/]+\/(?:preview|original)$/.test(location.pathname);
+    const base=location.pathname.replace(/\/(?:shared\/[^/]+\/|share\/[^/]+\/(?:preview|original))$/,'');
+    $('records').hidden=true;
+    document.querySelector('.transfer').hidden=true;
+    $('cloud-tools').hidden=false;
+    $('sync-now').hidden=true;
+    $('shelf-link').href=preview?location.pathname.replace(/\/[^/]+$/,''):base+'/plaza';
+    $('shelf-link').textContent=preview?'返回分享设置':'返回广场';
+    $('edition-label').textContent=preview?'分享预览':'几何书屋 · 游客阅读';
+    if(preview)$('sync-status').textContent=payload.source_reader?'预览 · 含原文':'预览 · 仅讲解与练习';
+    else {
+      const login=el('a','登录后保存进度与笔记');
+      login.href=base+'/login/'+location.pathname.split('/').at(-2);
+      $('sync-status').append(login);
+    }
+  }
   render();
   if(cloud){
-    $('cloud-tools').hidden=false;$('shelf-link').href=location.pathname.replace(/books\/[^/]+\/$/,'');
-    $('edition-label').textContent='Giometry · 几何书屋';
+    $('cloud-tools').hidden=false;$('shelf-link').href=location.pathname.replace(/(?:books|shared)\/[^/]+\/$/,'');
+    $('edition-label').textContent=payload.shared?'几何书屋 · 广场分享':'Giometry · 几何书屋';
+    if(payload.shared){
+      const link=el('a','书屋广场');
+      link.href=$('shelf-link').href+'plaza';
+      $('start').after(link);
+      if(payload.can_collect){
+        const form=el('form');
+        form.method='post';
+        form.action=$('shelf-link').href+'collect/'+location.pathname.split('/').at(-2);
+        form.append(el('button','收藏到书架'));
+        link.before(form);
+      }
+    }
     $('record-help').textContent='同一账号联网自动同步，额外备份时可导出 JSON。';
     $('sync-now').onclick=()=>{saveNote?.();captureCursor();syncNow();};
     syncNow();setInterval(()=>{if(!document.hidden)syncNow();},30000);

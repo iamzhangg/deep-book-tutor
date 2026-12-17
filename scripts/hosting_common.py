@@ -82,8 +82,8 @@ def package_data(folder, include_source=False):
     return result
 
 
-def render(data, namespace, cloud_sync=False):
+def render(data, namespace, cloud_sync=False, shared=False, can_collect=False):
     data = content(data)
-    page = tutor.render_page(data['book'], tutor.empty_session(data['book']), data.get('source_reader'), namespace, cloud_sync).encode()
+    page = tutor.render_page(data['book'], tutor.empty_session(data['book']), data.get('source_reader'), namespace, cloud_sync, shared, can_collect).encode()
     require(len(page) <= MAX_PAGE, '生成页面超过大小限制')
     return page

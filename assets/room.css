@@ -306,3 +306,22 @@ progress { width: 130px; height: 7px; accent-color: var(--navy) }
   * { transition: none !important }
   .book:hover .binding { transform: none }
 }
+
+.book-action, .book-action button, .book-action summary { font-size: 14px; color: var(--navy) }
+.book-action { margin-top: 5px; border-top: 1px solid var(--line) }
+.book-action p, .share-panel p { color: var(--quiet) }
+.share-panel.wrap { max-width: 650px; padding: 5vh 0 }
+.share-panel h1, .share-panel p, .share-panel label { display: block; margin: 18px 0 }
+.share-panel label { cursor: pointer }
+.share-panel input { width: 18px; height: 18px; vertical-align: middle; accent-color: var(--navy) }
+.share-panel form, .orphan { border-top: 1px solid var(--line); padding-top: 18px }
+.share-panel a, .book-action a:hover { text-decoration: underline; text-underline-offset: 4px }
+.bar nav, .login nav { flex-wrap: wrap }
+@media(max-width: 600px) {
+  .shelf .bar .wrap { flex-wrap:wrap; padding: 8px 0 }
+  .shelf .bar nav { width:100%; justify-content: space-between; gap: 4px }
+  .shelf .bar .brand b { display:inline }
+}
+
+.plaza .books > li { display:flex; flex-direction:column }
+.plaza .books .book { flex:1; padding-bottom:5px }
