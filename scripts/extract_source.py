@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from bisect import bisect_right
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -53,16 +54,25 @@ def html_text(raw):
 def html_document(raw):
     p = TextHTML()
     p.feed(raw)
-    text = ''.join(p.parts)
-    anchors = {name: 1 + sum(bool(line.strip()) for line in text[:offset].split('\n')[:-1])
-               for name, offset in p.anchors.items()}
-    return '\n'.join(line.strip() for line in text.splitlines() if line.strip()), anchors
+    p.close()
+    paragraphs, ends = [], []
+    offset = 0
+    # Index only the lines that survive extraction. Anchors on blank lines
+    # point to the next paragraph, or one past the end if none follows.
+    for line in ''.join(p.parts).splitlines(keepends=True):
+        offset += len(line)
+        if text := line.strip():
+            paragraphs.append(text)
+            ends.append(offset)
+    anchors = {name: bisect_right(ends, pos) + 1 for name, pos in p.anchors.items()}
+    return '\n'.join(paragraphs), anchors
 
 
-def epub_navigation(path, units):
+def epub_navigation(path, units, anchors=None):
     """Preserve spine unit IDs; map real NCX/nav anchors to extracted paragraph ranges."""
     warnings, entries = [], []
-    by_file = {loc.removeprefix('EPUB '): (f'u{i:05d}', text) for i, (loc, text) in enumerate(units, 1)}
+    by_file = {loc.removeprefix('EPUB '): (f'u{i:05d}', len(text.splitlines()))
+               for i, (loc, text) in enumerate(units, 1)}
     with zipfile.ZipFile(path) as z:
         container = ET.fromstring(z.read('META-INF/container.xml'))
         rootfile = next(e.get('full-path') for e in container.iter() if e.tag.endswith('rootfile'))
@@ -73,7 +83,7 @@ def epub_navigation(path, units):
         ncx = manifest.get(spine.get('toc')) if spine is not None else None
         if ncx is None:
             ncx = next((e for e in manifest.values() if e.get('media-type') == 'application/x-dtbncx+xml'), None)
-        cached = {}
+        cached = {} if anchors is None else anchors
 
         def add(title, href, depth, nav_path):
             link = urlsplit(href)
@@ -81,12 +91,11 @@ def epub_navigation(path, units):
             if link.scheme or filename not in by_file:
                 warnings.append(f'目录目标不在可读 spine 中：{title}，未生成段落定位。')
                 return
-            uid, text = by_file[filename]
+            uid, count = by_file[filename]
             fragment = unquote(link.fragment)
-            if filename not in cached:
+            if fragment and filename not in cached:
                 cached[filename] = html_document(z.read(filename).decode('utf-8-sig'))[1]
             start = cached[filename].get(fragment) if fragment else 1
-            count = len(text.splitlines())
             if start is None or not 1 <= start <= count:
                 warnings.append(f'目录锚点缺失或无正文：{title}，未猜测位置。')
                 return
@@ -127,17 +136,24 @@ def epub_navigation(path, units):
                     else:
                         walk(child, depth)
             walk(root)
-    for i, entry in enumerate(entries):
-        for later in entries[i+1:]:
-            if later['source_id'] == entry['source_id'] and later['depth'] <= entry['depth'] and later['start_paragraph'] > entry['start_paragraph']:
+    following = {}
+    for entry in reversed(entries):
+        same_file = following.setdefault(entry['source_id'], [])
+        for later in reversed(same_file):
+            if later['depth'] <= entry['depth'] and later['start_paragraph'] > entry['start_paragraph']:
                 entry['end_paragraph'] = later['start_paragraph'] - 1
                 break
+        same_file.append(entry)
     if not entries:
         warnings.append('未解析到有效目录条目；请人工核对章节，不把内部文件数当章节数。')
     return entries, warnings
 
 
 def extract(path: Path):
+    return _extract(path, None)
+
+
+def _extract(path, anchors):
     ext = path.suffix.lower()
     warnings = []
     if ext == '.pdf':
@@ -171,7 +187,10 @@ def extract(path: Path):
                 if href is None:
                     raise ValueError('EPUB spine 引用缺失。')
                 filename = posixpath.normpath(posixpath.join(posixpath.dirname(rootfile), unquote(href.split('#')[0])))
-                units.append((f'EPUB {filename}', html_text(z.read(filename).decode('utf-8-sig'))))
+                text, positions = html_document(z.read(filename).decode('utf-8-sig'))
+                units.append((f'EPUB {filename}', text))
+                if anchors is not None:
+                    anchors[filename] = positions
         warnings.append('EPUB 按 spine 文档定位，没有推算印刷页；图片和复杂公式需回源查看。')
     elif ext == '.docx':
         with zipfile.ZipFile(path) as z:
@@ -195,7 +214,8 @@ def run(path, out):
     path, out = Path(path).resolve(), Path(out).resolve()
     if any((out / name).exists() for name in ('source.txt', 'source.json')):
         raise ValueError('来源目录已有文件；复用现有来源，或为新版本指定另一个输出目录。')
-    units, warnings = extract(path)
+    anchors = {}
+    units, warnings = _extract(path, anchors)
     rendered, index, line = [], [], 1
     for number, (locator, text) in enumerate(units, 1):
         uid = f'u{number:05d}'
@@ -214,7 +234,7 @@ def run(path, out):
                 'format': path.suffix.lower()[1:], 'units': index, 'warnings': warnings}
     if path.suffix.lower() == '.epub':
         try:
-            manifest['navigation'], nav_warnings = epub_navigation(path, units)
+            manifest['navigation'], nav_warnings = epub_navigation(path, units, anchors)
             warnings.extend(nav_warnings)
         except (ET.ParseError, KeyError, StopIteration, ValueError) as exc:
             manifest['navigation'] = []

@@ -1,6 +1,7 @@
 """Optional private publishing: existing SSH website or invitation hosting gateway."""
 import argparse
 import base64
+from contextlib import suppress
 import hashlib
 from http.cookiejar import CookieJar
 import json
@@ -12,7 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from hosting_common import MAX_PAGE, base_url, package_data, private_write, render, require, slug
+from hosting_common import MAX_PAGE, base_url, package_data, page_payload, private_write, render, require, slug
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -82,25 +83,27 @@ SSH_PROGRAM = r'''
 import base64,fcntl,hashlib,json,os,re,tempfile
 from pathlib import Path
 import sys
+def check(ok, message='invalid publishing destination'):
+ if not ok: raise ValueError(message)
 x=json.load(sys.stdin)
 root=Path(x['root'])
-assert root.is_absolute() and root.is_dir() and not root.is_symlink()
-assert re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', x['slug'])
-assert not (root/'.dbt-publish.lock').is_symlink()
+check(root.is_absolute() and root.is_dir() and not root.is_symlink())
+check(re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', x['slug']))
+check(not (root/'.dbt-publish.lock').is_symlink())
 with (root/'.dbt-publish.lock').open('a') as lock:
  fcntl.flock(lock,fcntl.LOCK_EX)
  target=root/x['slug']
- assert not target.is_symlink()
+ check(not target.is_symlink())
  target.mkdir(exist_ok=True)
- assert target.resolve().parent==root.resolve()
+ check(target.resolve().parent==root.resolve())
  marker=target/'.dbt-book.json'
- assert not marker.is_symlink() and not (target/'index.html').is_symlink()
+ check(not marker.is_symlink() and not (target/'index.html').is_symlink())
  if marker.exists():
-  assert json.loads(marker.read_text())['book_id']==x['book_id'], 'path belongs to another book'
+  check(json.loads(marker.read_text())['book_id']==x['book_id'], 'path belongs to another book')
  else:
-  assert not any(target.iterdir()), 'unmanaged nonempty destination'
+  check(not any(target.iterdir()), 'unmanaged nonempty destination')
  data=base64.b64decode(x['page'],validate=True)
- assert hashlib.sha256(data).hexdigest()==x['sha256']
+ check(hashlib.sha256(data).hexdigest()==x['sha256'], 'checksum mismatch')
  def atomic(path,data):
   fd,temp=tempfile.mkstemp(dir=target)
   try:
@@ -158,27 +161,32 @@ def publish_api(profile, name, data):
     capability(profile)
     status = api(profile, 'v1/status')
     result = api(profile, 'v1/books/' + slug(name), data)
-    expected = base_url(profile['base_url'], profile.get('dev_local', False)) + 'books/' + name + '/'
+    base = base_url(profile['base_url'], profile.get('dev_local', False))
+    expected = base + 'books/' + name + '/'
     require(result['url'] == expected, '服务器返回了非预期阅读地址')
     code, _, _ = http(expected)
     require(code in (303, 401, 403), '阅读地址没有私人访问保护')
     jar = CookieJar()
-    if 'reader_password' in profile:
-        login = urllib.parse.urlencode({'user': status['user_id'], 'password': profile['reader_password']}).encode()
-        code, _, _ = http(profile['base_url'] + 'login', login, {'Content-Type': 'application/x-www-form-urlencoded'}, jar)
-        require(code == 303, '已上传，但阅读登录验证失败')
-    else:
-        code, _, _ = http(profile['base_url'] + 'v1/reading-session', b'{}',
-                          {'Authorization': 'Bearer ' + profile['token'], 'Content-Type': 'application/json'}, jar)
-        require(code == 200, '已上传，但发布校验会话创建失败')
-    code, body, _ = http(expected, jar=jar)
-    require(code == 200 and hashlib.sha256(body).hexdigest() == result['sha256'], '已上传，但阅读内容哈希验证失败')
-    parsed = re.search(r'<script type="application/json" id="book-data">(.*?)</script>', body.decode(), re.S)
-    require(parsed is not None, '服务器返回的学习包格式不符')
-    payload = json.loads(parsed.group(1))
-    require(payload['book'] == data['book'] and payload['source_reader'] == data.get('source_reader') and not payload['session']['events'],
-            '阅读内容不一致或包含学习记录')
-    http(profile['base_url'] + 'logout', b'logout=1', {'Content-Type': 'application/x-www-form-urlencoded'}, jar)
+    try:
+        if 'reader_password' in profile:
+            login = urllib.parse.urlencode({'user': status['user_id'], 'password': profile['reader_password']}).encode()
+            code, _, _ = http(base + 'login', login, {'Content-Type': 'application/x-www-form-urlencoded'}, jar)
+            require(code == 303, '已上传，但阅读登录验证失败')
+        else:
+            code, _, _ = http(base + 'v1/reading-session', b'{}',
+                              {'Authorization': 'Bearer ' + profile['token'], 'Content-Type': 'application/json'}, jar)
+            require(code == 200, '已上传，但发布校验会话创建失败')
+        code, body, _ = http(expected, jar=jar)
+        require(code == 200 and hashlib.sha256(body).hexdigest() == result['sha256'], '已上传，但阅读内容哈希验证失败')
+        payload = page_payload(body)
+        empty = {'schema_version': 1, 'book_id': data['book']['book']['id'], 'events': []}
+        require(payload['book'] == data['book'] and payload['source_reader'] == data.get('source_reader') and payload['session'] == empty,
+                '阅读内容不一致或包含学习记录')
+    finally:
+        if jar:
+            # A transport error during logout must not hide a verification failure.
+            with suppress(OSError, ValueError):
+                http(base + 'logout', b'logout=1', {'Content-Type': 'application/x-www-form-urlencoded'}, jar)
     return {'published': True, **result, 'reader_user': status['user_id']}
 
 

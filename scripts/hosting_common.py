@@ -9,6 +9,39 @@ import tutor
 MAX_REQUEST = 12 * 1024 * 1024
 MAX_PAGE = 16 * 1024 * 1024
 
+# The private v1 format tolerates extra authoring fields. Only reader fields
+# may cross the public sharing boundary, including inside nested objects.
+SHARE_FIELDS = {
+    'root': 'schema_version book sources chapters goals lessons orientation',
+    'book': 'id title author edition genre generated_by core_question scope scope_note source_sha256 reading_order introduction reading_notice',
+    'introduction': 'text references',
+    'references': 'title url',
+    'sources': 'id locator',
+    'chapters': 'id title role source_ids source_spans reading_spans coverage coverage_note counts_for_progress teaching_required guide',
+    'guide': 'paragraphs steps source_ids source_spans',
+    'steps': 'label text',
+    'goals': 'id description evidence lesson_ids',
+    'lessons': 'id title question takeaway chapter_ids goal_ids source_ids sections boundaries examples visuals orientation check',
+    'sections': 'title kind paragraphs paragraph_kinds source_ids source_spans basis',
+    'examples': 'title origin paragraphs source_ids',
+    'visuals': 'type title kind items basis',
+    'orientation': 'type title kind items basis loop_label',
+    'items': 'id label text source_ids source_spans detail lesson_id parents relation people',
+    'check': 'question hint answer source_ids',
+    'source_spans': 'source_id start_paragraph end_paragraph',
+    'reading_spans': 'source_id start_paragraph end_paragraph',
+    'unit': 'locator paragraphs',
+}
+
+
+def share_fields(value, section='root'):
+    if isinstance(value, list):
+        return [share_fields(item, section) for item in value]
+    if isinstance(value, dict):
+        require(section in SHARE_FIELDS, '分享内容字段格式无效，请检查学习包')
+        return {key: share_fields(value[key], key) for key in SHARE_FIELDS[section].split() if key in value}
+    return value
+
 
 def require(ok, message):
     if not ok:
@@ -40,10 +73,22 @@ def slug(value):
     return value
 
 
-def content(data):
+def page_payload(raw):
+    """Read only the JSON block from an offline or hosted reader."""
+    marker = b'<script type="application/json" id="book-data">'
+    start = raw.find(marker)
+    require(start >= 0, '学习包缺少书籍数据，请重建')
+    start += len(marker)
+    end = raw.find(b'</script>', start)
+    require(end >= 0, '学习包书籍数据不完整，请重建')
+    return json.loads(raw[start:end])
+
+
+def _upload_fields(data):
+    """Check the upload envelope. The reader validates the book and its citations."""
     require(isinstance(data, dict) and set(data) <= {'book', 'source_reader'}, '只接受书籍数据和可选原文，不接受脚本或学习记录')
     book = data['book']
-    tutor.validate(book)
+    require(isinstance(book, dict), '书籍格式无效')
     reader = data.get('source_reader')
     if reader is not None:
         require(isinstance(reader, dict), '原文格式无效')
@@ -52,19 +97,12 @@ def content(data):
         for unit in reader.values():
             require(isinstance(unit, dict) and isinstance(unit.get('paragraphs'), list), '原文段落格式无效')
             require(all(isinstance(p, str) for p in unit['paragraphs']), '原文段落必须为文本')
-        for item in tutor.citation_items(book):
-            for span in item.get('source_spans', []):
-                require(span['source_id'] in reader and span['end_paragraph'] <= len(reader[span['source_id']]['paragraphs']),
-                        '原文定位超出已上传原文')
     return {'book': book, 'source_reader': reader}
 
 
 def package_data(folder, include_source=False):
     folder = Path(folder)
-    raw = (folder / 'index.html').read_text(encoding='utf-8')
-    match = re.search(r'<script type="application/json" id="book-data">(.*?)</script>', raw, re.S)
-    require(match is not None, '不是可识别的学习包')
-    payload = json.loads(match.group(1))
+    payload = page_payload((folder / 'index.html').read_bytes())
     manifest = tutor.read(folder / 'manifest.json')
     book = tutor.read(folder / 'book.json')
     require(book == payload['book'] and tutor.validate(book) == manifest['revision'] == payload['revision']
@@ -72,18 +110,21 @@ def package_data(folder, include_source=False):
             '学习包内容与清单不一致，请重建后发布')
     reader = payload.get('source_reader') if include_source else None
     if include_source:
-        require(reader is not None and manifest.get('source_checked'), '包中没有已核验原文，请先用 --include-source 重建')
+        require(isinstance(reader, dict) and manifest.get('source_checked') and manifest.get('includes_source_text'),
+                '包中没有已核验原文，请先用 --include-source 重建')
         # build embeds the full extraction, which may include unused cover or
         # copyright units. Only publish units that this learning book references.
         ids = {s['id'] for s in book['sources']}
         reader = {key: value for key, value in reader.items() if key in ids}
-    result = content({'book': book, 'source_reader': reader})
+    result = _upload_fields({'book': book, 'source_reader': reader})
+    tutor.validate_quotes(book, reader)
     require(len(json.dumps(result, ensure_ascii=False).encode()) <= MAX_REQUEST, '学习包超过上传大小限制')
     return result
 
 
-def render(data, namespace, cloud_sync=False, shared=False, can_collect=False):
-    data = content(data)
-    page = tutor.render_page(data['book'], tutor.empty_session(data['book']), data.get('source_reader'), namespace, cloud_sync, shared, can_collect).encode()
+def render(data, namespace, cloud_sync=False, shared=False, can_collect=False, *, stored_snapshot=False):
+    data = _upload_fields(data)
+    page = tutor.render_page(data['book'], tutor.empty_session(data['book']), data.get('source_reader'),
+                             namespace, cloud_sync, shared, can_collect, stored_snapshot=stored_snapshot).encode()
     require(len(page) <= MAX_PAGE, '生成页面超过大小限制')
     return page

@@ -12,6 +12,7 @@
   const names = {annotation:'划线笔记',note:'笔记',review:'阅读标记',position:'学习位置',question:'我的问题',answer:'老师回应',observation:'理解观察'};
   const supports = {independent:'独立回答',hinted:'提示后完成',self_reported:'用户自报'};
   const kinds = {quote:'原文摘录',book:'原书内容 · 转述',interpretation:'AI 解读',extension:'补充材料'};
+  if(payload.quote_warning)kinds.quote='旧版摘录 · 请核对原文';
   const chapters = new Map(book.chapters.map(c => [c.id,c]));
   const lessons = new Map(book.lessons.map(l => [l.id,l]));
   const sources = new Map(book.sources.map(s => [s.id,s.locator]));
@@ -26,16 +27,21 @@
   const assert = (ok,msg) => { if (!ok) throw new Error(msg); };
   const nonempty = x => typeof x === 'string' && !!x.trim();
   const stable = x => Array.isArray(x) ? `[${x.map(stable).join(',')}]` : x && typeof x === 'object' ? `{${Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+stable(x[k])).join(',')}}` : JSON.stringify(x);
-  const order = (a,b) => Date.parse(a.at)-Date.parse(b.at) || a.id.localeCompare(b.id);
+  // Python records can include microseconds. Date.parse only retains milliseconds.
+  const micros = at => Number((at.match(/\.(\d+)/)?.[1]||'').padEnd(6,'0').slice(3,6));
+  const timestamp = at => Date.parse(at.replace(/([+-]\d{2})(\d{2})$/, '$1:$2'));
+  const order = (a,b) => timestamp(a.at)-timestamp(b.at) || micros(a.at)-micros(b.at) || (a.id<b.id?-1:a.id>b.id?1:0);
+  const validTime = at => Number.isFinite(timestamp(at)) && /(Z|[+-]\d{2}:?\d{2})$/.test(at);
   function validate(s) {
     assert(s && s.schema_version === 1 && s.book_id === meta.id, '记录格式不符或属于另一本书。');
     assert(Array.isArray(s.events), '缺少事件列表。');
+    if('reading_cursor' in s)assert(validCursor(s.reading_cursor),'阅读位置无效。');
     const ids = new Map();
     for (const e of s.events) {
       assert(e && ['id','at','revision','type'].every(k=>nonempty(e[k])), '事件字段不完整。');
       assert(!ids.has(e.id) && types.has(e.type), '重复事件 ID 或未知事件类型。');
       assert(/^[a-f0-9]{64}$/.test(e.revision), '事件版本无效。');
-      assert(Number.isFinite(Date.parse(e.at)) && /(Z|[+-]\d{2}:\d{2})$/.test(e.at), '事件时间需包含时区。');
+      assert(validTime(e.at), '事件时间需包含时区。');
       if(e.type==='annotation'){
         const t=e.target;
         assert(t && ['lesson','original'].includes(t.scope) && nonempty(t.id) && nonempty(t.title) && nonempty(e.quote), '划线位置或文字缺失。');
@@ -71,7 +77,11 @@
     status.textContent=text;
     for(const effect of status.getAnimations())effect.currentTime=0;
   };
-  state = validate(embedded);
+  validate(embedded);
+  // Keep the replaceable reading position separate from the append-only event log.
+  const {reading_cursor:initialCursor,...initialSession}=embedded;
+  state=initialSession;
+  cursor=initialCursor||null;
   if(!guest)try {
     const local = localStorage.getItem(key);
     if (local) state = merge(state,JSON.parse(local));
@@ -82,11 +92,38 @@
   }
   const active = () => state.events.filter(e=>e.revision === revision);
   const last = (type,id,all=false) => tail((all?state.events:active()).filter(e=>e.type===type && e.lesson_id===id).sort(order));
-  const resumePosition = () => (cursor?.revision===revision && lessons.has(cursor.lesson_id) ? cursor.lesson_id : null) || tail(active().filter(e=>e.type==='position').sort(order))?.lesson_id || book.lessons[0].id;
-  if(!guest)try {
-    const saved=JSON.parse(localStorage.getItem(cursorKey)||'null');
-    if(saved && validCursor(saved.cursor)) {cursor=saved.cursor;cloudVersion=saved.version||0;pendingCursor=saved.pending||null;}
-  } catch { /* Keep malformed local data untouched; ordinary records still work. */ }
+  function newerCursor(candidate){
+    return candidate && (!cursor || (candidate.revision===revision && cursor.revision!==revision) ||
+      ((candidate.revision===revision)===(cursor.revision===revision) && order(candidate,cursor)>0));
+  }
+  function resumeTarget(){
+    // A rejected device's position event must never overrule the server's cursor.
+    const precise=cursor?.revision===revision?cursor:null;
+    if(cloud && precise)return precise;
+    const position=tail(active().filter(e=>e.type==='position').sort(order));
+    return position && (!precise || order(position,precise)>0)?position:precise;
+  }
+  const resumePosition = () => resumeTarget()?.lesson_id || book.lessons[0].id;
+  function storedPosition(){
+    try{return JSON.parse(localStorage.getItem(cursorKey)||'null');}
+    catch{return null;}
+  }
+  function adoptPending(saved){
+    const candidate=saved?.cursor;
+    if(!cloud || saved?.pending?.base_version!==cloudVersion || !validCursor(candidate) ||
+       candidate.revision!==revision || saved.pending.cursor?.id!==candidate.id ||
+       pendingCursor?.cursor.id===candidate.id)return false;
+    cursor=candidate;
+    scrollIntent=false;
+    pendingCursor={cursor,base_version:cloudVersion};
+    return true;
+  }
+  if(!guest){
+    const saved=storedPosition();
+    if(cloud && Number.isSafeInteger(saved?.version) && saved.version>=0)cloudVersion=saved.version;
+    if(validCursor(saved?.cursor) && newerCursor(saved.cursor))cursor=saved.cursor;
+    adoptPending(saved);
+  }
   current = resumePosition();
   function persist(next, changed=true) {
     validate(next);
@@ -394,7 +431,14 @@
   }
   function paras(parent,texts) { texts.forEach(t=>parent.append(el('p',t))); }
   function navigate(id) { saveNote?.();interacted=true;current=id;view='lesson';add('position',id);setCursor('lesson-start',0);render();restoreCursor(cursor); }
-  function resumeLearning(){saveNote?.();interacted=true;current=resumePosition();view='lesson';render();if(cursor?.revision===revision && cursor.lesson_id===current)restoreCursor(cursor);else navigate(current);}
+  function resumeLearning(){
+    saveNote?.();interacted=true;
+    const target=resumeTarget();
+    current=target?.lesson_id||book.lessons[0].id;
+    if(target && (target===cursor || (cursor?.revision===revision && cursor.lesson_id===current && timestamp(target.at)===timestamp(cursor.at) && micros(target.at)===micros(cursor.at)))){
+      view='lesson';render();restoreCursor(cursor);
+    }else navigate(current);
+  }
   function openView(next){
     saveNote?.();interacted=true;scrollIntent=false;view=next;render();
     const root=$('content');root.focus({preventScroll:true});
@@ -474,11 +518,17 @@
   }
   function renderNav() {
     const nav=$('lesson-nav');nav.replaceChildren();
+    const reviews=new Map();
+    for(const e of state.events){
+      if(e.type!=='review'||e.revision!==revision)continue;
+      const previous=reviews.get(e.lesson_id);
+      if(!previous||order(e,previous)>0)reviews.set(e.lesson_id,e);
+    }
     book.lessons.forEach((l,i)=>{
-      const b=button(`${String(i+1).padStart(2,'0')} · ${l.title}${last('review',l.id)?.value?' ✓':''}`,()=>navigate(l.id));
+      const b=button(`${String(i+1).padStart(2,'0')} · ${l.title}${reviews.get(l.id)?.value?' ✓':''}`,()=>navigate(l.id));
       b.setAttribute('aria-current',String(view==='lesson' && current===l.id));nav.append(b);
     });
-    const count=book.lessons.filter(l=>last('review',l.id)?.value).length;
+    const count=[...reviews.values()].filter(e=>e.value).length;
     $('progress').textContent=`已阅读 ${count} / ${book.lessons.length} 讲`;renderSearch();
   }
   function overview(root) {
@@ -618,7 +668,7 @@
     note.append(label,area,el('small',previous && previous.revision!==revision?'这里保留了旧版笔记；修改并保存后会新增当前版本记录。':'离开输入框自动保存，也可点击保存。'));
     let savedText=area.value;
     updateNote=text=>{area.value=text;savedText=text;};
-    const save=()=>{if(area.value!==savedText){savedText=area.value;add('note',l.id,{text:area.value});if(storageOK)message(cloud?'笔记已保存在本机，正在同步到书屋。':'笔记已保存在此浏览器，下次可直接继续；也可导出 JSON 备份。');}};
+    const save=()=>{if(area.value!==savedText){savedText=area.value;add('note',l.id,{text:area.value});if(storageOK)message(cloud?'笔记已保存在本机，正在同步到书屋。':'笔记已保存在此浏览器，下次可直接继续；也可导出 JSON 备份。');else message('笔记暂保留在本页，请导出 JSON 备份后再关闭。');}};
     saveNote=save;
     area.addEventListener('input',()=>{clearTimeout(noteTimer);noteTimer=setTimeout(save,800);});
     area.addEventListener('change',save);note.append(button('保存笔记',save));root.append(note);
@@ -642,9 +692,16 @@
     const target=annotationTarget();if(!target)return;
     const blocks=[...root.querySelectorAll(view==='original'?'.original-text p':'p')].filter(p=>!p.closest('.note-area,.source-ref')&&!p.matches('.muted,.book-position,.intro'));
     blocks.forEach((p,i)=>p.dataset.annotationAnchor=p.dataset.readingAnchor||`text-${i}`);
-    const notes=active().filter(e=>e.type==='annotation'&&e.target.scope===target.scope&&e.target.id===target.id);
+    const parts=new Map();
+    for(const e of active()){
+      if(e.type!=='annotation'||e.target.scope!==target.scope||e.target.id!==target.id)continue;
+      for(const p of e.target.parts){
+        if(!parts.has(p.anchor))parts.set(p.anchor,[]);
+        parts.get(p.anchor).push(p);
+      }
+    }
     blocks.forEach(node=>{
-      const ranges=notes.flatMap(e=>e.target.parts).filter(p=>p.anchor===node.dataset.annotationAnchor&&node.textContent.slice(p.start,p.end)===p.text).sort((a,b)=>a.start-b.start);
+      const ranges=(parts.get(node.dataset.annotationAnchor)||[]).filter(p=>node.textContent.slice(p.start,p.end)===p.text).sort((a,b)=>a.start-b.start);
       const merged=[];ranges.forEach(r=>{const prev=tail(merged);if(prev&&r.start<=prev.end)prev.end=Math.max(prev.end,r.end);else merged.push({start:r.start,end:r.end});});
       merged.forEach(r=>markOffsets(node,r.start,r.end));
     });
@@ -676,7 +733,11 @@
   function returnToAnnotation(e){
     if(e.target.scope==='original')openOriginal(e.target.id);else{current=e.target.id;openView('lesson');}
     const first=e.target.parts[0],node=[...$('content').querySelectorAll('[data-annotation-anchor]')].find(n=>n.dataset.annotationAnchor===first.anchor&&n.textContent.slice(first.start,first.end)===first.text);
-    if(node){node.classList.add('annotation-focus');node.tabIndex=-1;node.focus({preventScroll:true});window.scrollTo(0,Math.max(0,scrollY+node.getBoundingClientRect().top-readingTop()));}
+    if(node){
+      for(let parent=node.parentElement;parent&&parent!==$('content');parent=parent.parentElement){
+        if(parent.tagName==='DETAILS')parent.open=true;
+      }
+      node.classList.add('annotation-focus');node.tabIndex=-1;node.focus({preventScroll:true});window.scrollTo(0,Math.max(0,scrollY+node.getBoundingClientRect().top-readingTop()));}
     else message('这处文字的位置已变化，保留的摘录仍可在笔记中查看。');
   }
   document.addEventListener('selectionchange',()=>{clearTimeout(selectionTimer);selectionTimer=setTimeout(captureSelection,100);});
@@ -781,6 +842,7 @@
   }
   $('core-question').textContent=meta.core_question;
   const readingNotices=[];
+  if(payload.quote_warning)readingNotices.push('这份旧版分享中有摘录跨越了不连续的段落，请查看原文核对。');
   if(meta.scope==='excerpt')readingNotices.push('这里选读了书中的部分章节。');
   if(meta.scope==='overview')readingNotices.push('这里提供全书概览，供你先了解主要内容。');
   if(meta.reading_order==='thematic')readingNotices.push('这里按主题阅读，你可以从感兴趣的问题开始。');
@@ -807,18 +869,75 @@
   };
   $('export').onclick=()=>{saveNote?.();download(meta.id+'-session.json',JSON.stringify({...state,...(cursor?{reading_cursor:cursor}:{})},null,2),'application/json');};
   $('export-md').onclick=()=>{saveNote?.();download(meta.id+'-notes.md',notes(),'text/markdown;charset=utf-8');};
-  $('import').onchange=async e=>{try{const file=e.target.files[0];if(!file)return;saveNote?.();const incoming=JSON.parse((await file.text()).replace(/^\uFEFF/,''));persist(merge(state,incoming));if(validCursor(incoming.reading_cursor)){cursor=incoming.reading_cursor;pendingCursor={cursor,base_version:cloudVersion};saveCursor();scheduleSync();}render();if(storageOK)message('记录已合并，重复事件不会重复加入。');}catch(err){message('导入失败，原记录未改变：'+err.message);}finally{e.target.value='';}};
+  $('import').onchange=async e=>{
+    try{
+      const file=e.target.files[0];if(!file)return;
+      saveNote?.();
+      const incoming=JSON.parse((await file.text()).replace(/^\uFEFF/,''));
+      persist(merge(state,incoming));
+      if(newerCursor(incoming.reading_cursor)){
+        cursor=incoming.reading_cursor;
+        pendingCursor=cloud && cursor.revision===revision?{cursor,base_version:cloudVersion}:null;
+        saveCursor();scheduleSync();
+      }
+      render();
+      message(storageOK && cursorOK?'记录已合并，重复事件不会重复加入。':'记录已合并，本机保存未完成，请导出 JSON 备份。');
+    }catch(err){message('导入失败，原记录未改变：'+err.message);}
+    finally{e.target.value='';}
+  };
   $('close-source').onclick=()=>{if(typeof $('source-dialog').close==='function')$('source-dialog').close();else $('source-dialog').removeAttribute('open');};
-  window.addEventListener('storage',e=>{if(!guest && e.key===key && e.newValue){try{state=merge(state,JSON.parse(e.newValue));message('另一页面的记录已同步。正在编辑的笔记会在保存时合并。');renderNav();}catch(err){storageOK=false;message('同步冲突，请先导出当前记录：'+err.message);}}});
-  function validCursor(value){return value && typeof value==='object' && typeof value.id==='string' && typeof value.at==='string' && /^[a-f0-9]{64}$/.test(value.revision) && typeof value.lesson_id==='string' && /^(lesson-start|section-\d+-paragraph-\d+|takeaway)$/.test(value.anchor) && Number.isFinite(value.offset) && value.offset>=0 && value.offset<=1;}
-  function saveCursor(){if(guest)return;try{localStorage.setItem(cursorKey,JSON.stringify({cursor,version:cloudVersion,pending:pendingCursor}));}catch{message('阅读位置暂不能保存在本机，请导出记录备份。');}}
+  window.addEventListener('storage',e=>{
+    if(guest || !e.newValue)return;
+    if(e.key===cursorKey){
+      const saved=storedPosition();
+      if(!cloud && validCursor(saved?.cursor) && newerCursor(saved.cursor))cursor=saved.cursor;
+      if(adoptPending(saved))scheduleSync();
+      return;
+    }
+    if(e.key!==key)return;
+    try{
+      const next=merge(state,JSON.parse(e.newValue));
+      if(next.events.length===state.events.length)return;
+      const oldText=currentNote();
+      state=next;
+      // The other tab may be offline or close before uploading its new events.
+      if(cloud){dirty=true;scheduleSync();}
+      message('已合并另一页面的记录。正在编辑的笔记会在保存时合并。');
+      refreshRecords(oldText);
+    }catch(err){
+      storageOK=false;
+      message('同步冲突，请先导出当前记录：'+err.message);
+    }
+  });
+  function validCursor(value){
+    return value && typeof value==='object' && Object.keys(value).length===6 &&
+      ['id','at','revision','lesson_id','anchor'].every(k=>nonempty(value[k]) && value[k].length<=160) &&
+      validTime(value.at) && /^[a-f0-9]{64}$/.test(value.revision) &&
+      (value.revision!==revision || lessons.has(value.lesson_id)) &&
+      /^(lesson-start|section-\d+-paragraph-\d+|takeaway)$/.test(value.anchor) &&
+      Number.isFinite(value.offset) && value.offset>=0 && value.offset<=1;
+  }
+  let cursorOK=true;
+  function saveCursor(){
+    if(guest)return;
+    try{
+      localStorage.setItem(cursorKey,JSON.stringify({cursor,version:cloudVersion,pending:pendingCursor}));
+      cursorOK=true;
+    }catch{
+      cursorOK=false;
+      message('阅读位置暂不能保存在本机，请导出记录备份。');
+    }
+  }
   function setCursor(anchor,offset){
     if(cursor?.revision===revision && cursor.lesson_id===current && cursor.anchor===anchor && Math.abs(cursor.offset-offset)<.02)return;
     cursor={id:uid(),at:new Date().toISOString(),revision,lesson_id:current,anchor,offset};
-    pendingCursor={cursor,base_version:cloudVersion};saveCursor();scheduleSync();
+    pendingCursor=cloud?{cursor,base_version:cloudVersion}:null;saveCursor();scheduleSync();
   }
   function captureCursor(){
     if(view!=='lesson' || Date.now()<restoringUntil || !scrollIntent)return;
+    // Each scroll gesture is consumed once. Later focus changes can also scroll
+    // the document, without the reader choosing a new position.
+    scrollIntent=false;
     const blocks=[...$('content').querySelectorAll('[data-reading-anchor]')];
     const top=readingTop();
     const block=tail(blocks.filter(node=>node.getBoundingClientRect().top<=top))||blocks[0];
@@ -837,31 +956,55 @@
       const rect=node.getBoundingClientRect();window.scrollTo(0,Math.max(0,window.scrollY+rect.top+rect.height*value.offset-readingTop()));
     }));
   }
-  function scheduleSync(){if(!cloud)return;clearTimeout(syncTimer);syncTimer=setTimeout(syncNow,1000);if($('sync-status')){$('sync-status').textContent='本机已保存 · 等待同步';$('sync-status').dataset.state='pending';}}
-  function autoResume(remote){
-    if(resumeDone || interacted)return;resumeDone=true;
-    const target=validCursor(remote)&&remote.revision===revision?remote:cursor;
-    if(target?.revision===revision && lessons.has(target.lesson_id)){cursor=target;current=target.lesson_id;view='lesson';render();restoreCursor(target);}
-    else if(active().some(e=>e.type==='position')){current=resumePosition();view='lesson';render();$('content').scrollIntoView();}
+  const pendingMessage=()=>storageOK && cursorOK?'本机已保存 · 等待同步':'本机保存未完成 · 等待同步，请导出备份';
+  function scheduleSync(){
+    if(!cloud)return;
+    clearTimeout(syncTimer);syncTimer=setTimeout(syncNow,1000);
+    $('sync-status').textContent=pendingMessage();
+    $('sync-status').dataset.state='pending';
   }
+  function autoResume(){
+    if(resumeDone || interacted)return;resumeDone=true;
+    const target=resumeTarget();
+    if(!target)return;
+    current=target.lesson_id;view='lesson';render();
+    if(target===cursor)restoreCursor(target);
+    else $('content').scrollIntoView();
+  }
+  function hasNewEvents(events,known){
+    const ids=new Set(known.map(e=>e.id));
+    return events.some(e=>!ids.has(e.id));
+  }
+  const currentNote=()=>view==='lesson'?(last('note',current,true)?.text||''):'';
   function receive(data){
     assert(data.account===payload.storage_namespace,'登录账号已变化，请重新打开本人书籍');
-    const oldText=view==='lesson'?(last('note',current,true)?.text||''):'';
+    const oldText=currentNote();
     persist(merge(state,data.session),false);
     cloudVersion=data.cursor_version;
-    if(!pendingCursor && validCursor(data.cursor))cursor=data.cursor;
-    saveCursor();renderNav();
+    if(pendingCursor && pendingCursor.base_version!==cloudVersion)pendingCursor=null;
+    // Another tab can save while this request is in flight, before its storage event.
+    const saved=storedPosition();
+    if(data.revision===revision && !data.cursor_conflict)adoptPending(saved);
+    if(!pendingCursor && validCursor(data.cursor)){
+      if(cursor?.id!==data.cursor.id)scrollIntent=false;
+      cursor=data.cursor;
+    }
+    if(!(saved?.version>cloudVersion))saveCursor();
+    refreshRecords(oldText);
+  }
+  function refreshRecords(oldText){
+    if(view==='records'){render();return;}
+    renderNav();
     const area=$('lesson-note');
     if(area && area.value===oldText && document.activeElement!==area){
       const newest=last('note',current,true)?.text||'';
       if(newest!==oldText){updateNote?.(newest);message('已收到其他设备的笔记；打开「我的记录」可查看各次修改。');}
     }
     if(view==='lesson' && $('review-check'))$('review-check').checked=!!last('review',current)?.value;
-    if(view==='records')render();
   }
   async function requestSync(method, body){
     const controller=typeof AbortController==='function'?new AbortController():null;
-    const timeout=controller?setTimeout(()=>controller.abort(),15000):null;
+    const timeout=controller?setTimeout(()=>controller.abort(),75000):null;
     try{
       const headers={'X-Reading-Account':payload.storage_namespace};
       if(method==='GET' && etag)headers['If-None-Match']=etag;
@@ -879,29 +1022,38 @@
     try{
       if(!initialized || (!dirty && !pendingCursor)){
         const data=await requestSync('GET');
-        if(data){receive(data);dirty=state.events.some(e=>!data.session.events.some(remote=>remote.id===e.id));if(!initialized)autoResume(data.cursor);}
+        if(data){receive(data);dirty=hasNewEvents(state.events,data.session.events);if(!initialized)autoResume();}
         initialized=true;
       }
       let conflict=false;
       if(dirty || pendingCursor){
         const sent=state, position=pendingCursor;
         const data=await requestSync('POST',{session:sent,...(position?{cursor:position.cursor,cursor_version:position.base_version}:{})});
-        const newEvents=state.events.some(e=>!sent.events.some(previous=>previous.id===e.id));
         if(position && pendingCursor?.cursor.id===position.cursor.id)pendingCursor=null;
         else if(position && pendingCursor && !data.cursor_conflict)pendingCursor.base_version=data.cursor_version;
-        receive(data);dirty=newEvents;conflict=data.cursor_conflict;
+        receive(data);dirty=hasNewEvents(state.events,data.session.events);conflict=data.cursor_conflict;
       }
-      $('sync-status').textContent=dirty||pendingCursor?'本机已保存 · 等待同步':conflict?'笔记已同步 · 另一设备的位置较新，已保留云端位置':'已同步到书屋';
+      $('sync-status').textContent=dirty||pendingCursor?pendingMessage():conflict?'笔记已同步 · 另一设备的位置较新，已保留云端位置':'已同步到书屋';
       $('sync-status').dataset.state=dirty||pendingCursor?'pending':'synced';
     }catch(err){
-      $('sync-status').textContent='本机记录保留 · 同步未完成：'+(err.name==='AbortError'?'网络超时':err.message);
-      $('sync-status').dataset.state='error';if(!initialized)autoResume(null);
+      etag=''; // Never accept a 304 for a response we could not merge.
+      $('sync-status').textContent=(storageOK && cursorOK?'本机记录保留':'本机保存未完成，请导出备份')+' · 同步未完成：'+(err.name==='AbortError'?'网络超时':err.message);
+      $('sync-status').dataset.state='error';if(!initialized)autoResume();
     }finally{busy=false;if(dirty||pendingCursor){clearTimeout(syncTimer);syncTimer=setTimeout(syncNow,15000);}}
   }
   window.addEventListener('wheel',()=>{interacted=true;scrollIntent=true;restoringUntil=0;},{passive:true});
-  window.addEventListener('pointerdown',()=>{interacted=true;scrollIntent=true;restoringUntil=0;},{passive:true});
+  window.addEventListener('pointerdown',e=>{
+    interacted=true;
+    // Toolbar clicks (especially manual sync) must not re-save a stale viewport.
+    if(e.clientX>=document.documentElement.clientWidth){scrollIntent=true;restoringUntil=0;}
+  },{passive:true});
   window.addEventListener('touchmove',()=>{interacted=true;scrollIntent=true;restoringUntil=0;},{passive:true});
-  window.addEventListener('keydown',e=>{interacted=true;if(['ArrowDown','ArrowUp','PageDown','PageUp','Home','End',' '].includes(e.key)){scrollIntent=true;restoringUntil=0;}});
+  window.addEventListener('keydown',e=>{
+    interacted=true;
+    if(!e.target.closest?.('input,textarea,button,select') && ['ArrowDown','ArrowUp','PageDown','PageUp','Home','End',' '].includes(e.key)){
+      scrollIntent=true;restoringUntil=0;
+    }
+  });
   window.addEventListener('scroll',()=>{clearTimeout(scrollTimer);scrollTimer=setTimeout(captureCursor,600);},{passive:true});
   document.addEventListener('visibilitychange',()=>{if(document.hidden){saveNote?.();captureCursor();if(dirty||pendingCursor)syncNow();}else if(cloud)syncNow();});
   window.addEventListener('pagehide',()=>{saveNote?.();captureCursor();if(dirty||pendingCursor)syncNow();});

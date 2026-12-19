@@ -56,11 +56,13 @@ description: 基于原书制作可独立学习的离线交互学习包，把老�
 
 使用本技能目录中的 `scripts/tutor.py`。以实际绝对路径调用 Python；运行数据写到用户项目的 `books/<book-id>/`，不要写进技能目录。`book.json` 是内容真源，网页与文本由它生成；详细字段见 [内容与记录契约](references/data-contract.md)。
 
+下例适用于已核对完整原文、允许携带原文的私人学习包。只核验来源或用户要求排除原文时，保留 `--source`，省略 `--include-source`。移动发布与广场分享分别确认是否携带原文。
+
 ```text
 python <skill>/scripts/extract_source.py <原书> --out <书目录>/source
 python <skill>/scripts/tutor.py validate <书目录>/book.json --source <书目录>/source/source.json
-python <skill>/scripts/tutor.py build <书目录>/book.json --out <书目录>/package --source <书目录>/source/source.json
-python <skill>/scripts/tutor.py resume <书目录>/book.json --session <书目录>/session.json
+python <skill>/scripts/tutor.py build <书目录>/book.json --out <书目录>/package --source <书目录>/source/source.json --include-source
+python <skill>/scripts/tutor.py resume <书目录>/book.json
 ```
 
 学习包离线可读、可做笔记、可导出记录，日常学习和续读不要求交回 Agent。用户默认只接收本书网页链接或一个“书名-学习包.html”；内部 JSON、Markdown、清单和校验文件留在制作目录，不交给读者挑选。HTML 不调用模型，不提供实时问答；预写讲解、提示与参考思路承担老师式引导。只有用户主动提出额外问题或要求修订时，才进入可选对话支持。完整原书可用时，私人包默认提供原文阅读，按核对过的完整章节范围呈现；讲解中的来源按钮仍用于查看对应片段。原书文本、图片或精确章节边界不足时如实说明，不能以讲解代替原文。更换内容版本会让旧理解记录成为历史；旧笔记保留。操作说明见 [制作学习包](references/production.md)。

@@ -2,7 +2,6 @@
 """Build offline book packages and merge append-only learning records."""
 from __future__ import annotations
 import argparse
-import copy
 import hashlib
 import html
 import json
@@ -120,13 +119,21 @@ def validate_orientation(items, sources, *, whole=False):
 
 
 def source_reader(path, source):
-    """Read verified extracted text only when explicitly requested for a private package."""
+    """Verify and index extracted text. Embedding it is a separate build option."""
     raw = Path(path).read_bytes()
     require(hashlib.sha256(raw).hexdigest() == source.get('text_sha256'), 'source.txt 已变化')
     lines = raw.decode('utf-8').splitlines()
-    return {u['id']: {'locator': u['locator'], 'paragraphs':
-            [line for line in lines[u['start_line']:u['end_line']] if line.strip()]}
-            for u in source['units']}
+    reader, next_line = {}, 1
+    for index, unit in enumerate(source['units'], 1):
+        uid, locator = unit['id'], unit['locator']
+        start, end = unit['start_line'], unit['end_line']
+        require(type(start) is int and type(end) is int and start == next_line and start < end <= len(lines)
+                and uid == f'u{index:05d}' and lines[start-1] == f'===== {uid} | {locator} =====',
+                '原文单元索引与 source.txt 不符，请重新抽取并核对')
+        reader[uid] = {'locator': locator, 'paragraphs': [line for line in lines[start:end] if line.strip()]}
+        next_line = end + 1
+    require(next_line == len(lines) + 1, '原文单元索引不完整，请重新抽取并核对')
+    return reader
 
 
 def validate(book, source=None):
@@ -241,6 +248,8 @@ def validate(book, source=None):
         string(g.get('description'), 'goal.description')
         string(g.get('evidence'), 'goal.evidence')
         refs(g.get('lesson_ids'), lessons, 'goal.lesson_ids')
+    chapter_order = {c['id']: i for i, c in enumerate(book['chapters'])}
+    goal_links = {(g['id'], lid) for g in book['goals'] for lid in g['lesson_ids']}
     reached = set()
     last_chapter = -1
     for lesson in book['lessons']:
@@ -249,7 +258,7 @@ def validate(book, source=None):
         refs(lesson.get('chapter_ids'), chapters, 'lesson.chapter_ids')
         if meta.get('reading_order') == 'original':
             require(len(lesson['chapter_ids']) == 1, '原书路线不跨章合并')
-            chapter_index = [c['id'] for c in book['chapters']].index(lesson['chapter_ids'][0])
+            chapter_index = chapter_order[lesson['chapter_ids'][0]]
             require(chapter_index >= last_chapter, '原书路线不能倒序或跨章跳回')
             last_chapter = chapter_index
         validate_orientation(lesson.get('orientation', []), sources)
@@ -307,12 +316,12 @@ def validate(book, source=None):
                 string(item.get('label'), 'visual.label')
                 string(item.get('text'), 'visual.text')
         for gid in lesson['goal_ids']:
-            goal = next(g for g in book['goals'] if g['id'] == gid)
-            require(lesson['id'] in goal['lesson_ids'], f'目标与课表双向映射不一致: {gid}')
+            link = (gid, lesson['id'])
+            require(link in goal_links, f'目标与课表双向映射不一致: {gid}')
+            goal_links.remove(link)
     evidence=[re.sub(r'\s+','',g['evidence']) for g in book['goals']]
     require(len(evidence)==len(set(evidence)), '不同目标不能复用相同自查套话；请写明各目标具体表现')
-    for g in book['goals']:
-        require(all(g['id'] in next(l for l in book['lessons'] if l['id'] == lid)['goal_ids'] for lid in g['lesson_ids']), '目标课表映射不一致')
+    require(not goal_links, '目标课表映射不一致')
     require(all(c['id'] in reached for c in book['chapters'] if c['coverage'] == 'covered'), '已覆盖章节没有对应教学主题')
     return revision(book)
 
@@ -321,24 +330,30 @@ def empty_session(book):
     return {'schema_version': 1, 'book_id': book['book']['id'], 'events': []}
 
 
-def validate_reading_cursor(cursor, book):
+def event_order(event):
+    at = re.sub(r'([+-]\d{2})(\d{2})$', r'\1:\2', event['at'])
+    return datetime.fromisoformat(at.replace('Z', '+00:00')), event['id']
+
+
+def validate_reading_cursor(cursor, book, *, current=None):
     require(isinstance(cursor, dict) and set(cursor) == {'id','at','revision','lesson_id','anchor','offset'}, '阅读位置格式无效')
     require(all(isinstance(cursor[k],str) and 0 < len(cursor[k]) <= 160 for k in ('id','at','revision','lesson_id','anchor')), '阅读位置字段无效')
     validate_session({'schema_version':1,'book_id':book['book']['id'],
-                      'events':[{k:v for k,v in cursor.items() if k not in ('anchor','offset')} | {'type':'position'}]}, book)
+                      'events':[{k:v for k,v in cursor.items() if k not in ('anchor','offset')} | {'type':'position'}]}, book, current=current)
     require(re.fullmatch(r'(lesson-start|section-\d+-paragraph-\d+|takeaway)', cursor['anchor']), '段落位置无效')
     require(type(cursor['offset']) in (int,float) and math.isfinite(cursor['offset']) and 0 <= cursor['offset'] <= 1, '段落偏移无效')
     return cursor
 
 
-def validate_session(state, book):
+def validate_session(state, book, *, current=None):
     require(isinstance(state, dict) and state.get('schema_version') == 1, 'session schema_version 无效')
     require(state.get('book_id') == book['book']['id'], '学习记录属于另一本书')
     events = state.get('events')
     require(isinstance(events, list), 'session.events 必须是列表')
     ids = set()
-    current = revision(book)
-    lesson_ids = {l['id'] for l in book['lessons']}
+    current = current or revision(book)
+    lessons = {l['id']: l for l in book['lessons']}
+    chapter_ids = {c['id'] for c in book['chapters']}
     goal_ids = {g['id'] for g in book['goals']}
     for e in events:
         require(isinstance(e, dict), '事件必须是对象')
@@ -349,7 +364,7 @@ def validate_session(state, book):
         require(e['type'] in TYPES, '未知事件类型')
         require(re.fullmatch('[a-f0-9]{64}', e['revision']), '事件版本无效')
         try:
-            dt = datetime.fromisoformat(e['at'].replace('Z', '+00:00'))
+            dt, _ = event_order(e)
             require(dt.tzinfo is not None, '时间需包含时区')
         except ValueError:
             raise ValueError('事件时间无效')
@@ -367,12 +382,12 @@ def validate_session(state, book):
                 string(part.get('text'), 'annotation.part.text')
                 require(type(part.get('start')) is int and type(part.get('end')) is int and 0<=part['start']<part['end'], '划线偏移无效')
             if e['revision']==current:
-                valid_ids=lesson_ids if target['scope']=='lesson' else {c['id'] for c in book['chapters']}
+                valid_ids=lessons if target['scope']=='lesson' else chapter_ids
                 require(target['id'] in valid_ids, '划线对应章节不存在')
         else:
             string(e.get('lesson_id'), 'event.lesson_id')
             if e['revision'] == current:
-                require(e['lesson_id'] in lesson_ids, '当前版本含未知主题')
+                require(e['lesson_id'] in lessons, '当前版本含未知主题')
         require(isinstance(e.get('text', ''), str), 'event.text 必须为文本')
         if e['type'] in ('question', 'answer', 'observation'):
             string(e.get('text'), 'event.text')
@@ -382,7 +397,7 @@ def validate_session(state, book):
             string(e.get('goal_id'), 'observation.goal_id')
             if e['revision'] == current:
                 require(e['goal_id'] in goal_ids, '观察对应的目标不存在')
-                lesson = next(l for l in book['lessons'] if l['id'] == e['lesson_id'])
+                lesson = lessons[e['lesson_id']]
                 require(e['goal_id'] in lesson['goal_ids'], '观察目标不属于该主题')
             require(e.get('support') in SUPPORT, 'observation.support 无效')
             string(e.get('feedback'), 'observation.feedback')
@@ -393,22 +408,23 @@ def validate_session(state, book):
             q = by_id.get(e.get('reply_to'))
             require(q is not None and q['type'] == 'question' and q['lesson_id'] == e['lesson_id'], '回答必须关联同主题的真实问题')
     if 'reading_cursor' in state:
-        validate_reading_cursor(state['reading_cursor'], book)
+        validate_reading_cursor(state['reading_cursor'], book, current=current)
     return state
 
 
-def merge_sessions(book, left, right):
-    validate_session(left, book)
-    validate_session(right, book)
+def merge_sessions(book, left, right, *, current=None):
+    current = current or revision(book)
+    validate_session(left, book, current=current)
+    validate_session(right, book, current=current)
     merged = {e['id']: e for e in left['events']}
     for event in right['events']:
         require(event['id'] not in merged or merged[event['id']] == event, '同一事件 ID 内容冲突；保留原文件，人工核对')
         merged[event['id']] = event
     result = {'schema_version': 1, 'book_id': book['book']['id'],
-              'events': sorted(merged.values(), key=lambda e: (datetime.fromisoformat(e['at'].replace('Z', '+00:00')), e['id']))}
+              'events': sorted(merged.values(), key=event_order)}
     cursors=[s['reading_cursor'] for s in (left,right) if 'reading_cursor' in s]
     if cursors:
-        result['reading_cursor']=max(cursors,key=lambda c:(datetime.fromisoformat(c['at'].replace('Z','+00:00')),c['id']))
+        result['reading_cursor'] = max(cursors, key=lambda c: (c['revision'] == current, event_order(c)))
     return result
 
 
@@ -419,12 +435,13 @@ def load_session(path, book, required=False):
 
 
 def notes_markdown(book, state):
+    current = revision(book)
     titles = {l['id']: l['title'] for l in book['lessons']}
     lines = [f'# {book["book"]["title"]} · 学习记录', '', '阅读标记不等于掌握。记录保留历史版本与修改。', '']
-    for e in sorted(state['events'], key=lambda e: (e['at'], e['id'])):
+    for e in sorted(state['events'], key=event_order):
         title=e['target']['title'] if e['type']=='annotation' else titles.get(e['lesson_id'],e['lesson_id'])
         lines += [f'## {title} · {e["type"]}',
-                  f'{e["at"]} · {"当前版本" if e["revision"] == revision(book) else "历史版本"}',
+                  f'{e["at"]} · {"当前版本" if e["revision"] == current else "历史版本"}',
                   '', e.get('text', str(e.get('value', ''))), '']
         if e['type']=='annotation':
             lines += ['选中文字：', *('> '+line for line in e['quote'].splitlines()), '']
@@ -464,13 +481,20 @@ def book_markdown(book):
             if v.get('loop_label'):
                 out.append(v['loop_label'])
     orientation(book.get('orientation', []))
+    first_lesson = {}
+    for lesson in book['lessons']:
+        for cid in lesson['chapter_ids']:
+            first_lesson.setdefault(cid, lesson['id'])
+    guides = {}
+    for chapter in book['chapters']:
+        first = first_lesson.get(chapter['id'])
+        if first and chapter.get('guide'):
+            guides.setdefault(first, []).append(chapter['guide'])
     for l in book['lessons']:
         out += ['', f'## {l["title"]}', l['question'], '']
-        for chapter in book['chapters']:
-            if chapter['id'] in l['chapter_ids'] and chapter.get('guide') and next(x for x in book['lessons'] if chapter['id'] in x['chapter_ids'])['id']==l['id']:
-                guide=chapter['guide']
-                out += ['### 本章导读（依据原书转述）', *guide['paragraphs']]
-                out += [f'{i+1}. {step["label"]}：{step["text"]}' for i,step in enumerate(guide['steps'])]
+        for guide in guides.get(l['id'], []):
+            out += ['### 本章导读（依据原书转述）', *guide['paragraphs']]
+            out += [f'{i+1}. {step["label"]}：{step["text"]}' for i,step in enumerate(guide['steps'])]
         orientation(l.get('orientation', []))
         for s in l['sections']:
             out += [f'### {s["title"]}']
@@ -490,22 +514,68 @@ def book_markdown(book):
     return '\n\n'.join(out)
 
 
-def validate_quotes(book, reader):
+def continuous_passages(spans, reader):
+    """Only join adjacent paragraphs, including actual consecutive extraction units."""
+    previous, end = None, 0
+    parts = []
+    for span in spans:
+        uid, start = span['source_id'], span['start_paragraph']
+        adjacent = uid == previous and start == end + 1
+        if previous and previous != uid and re.fullmatch(r'u[0-9]{5,}', previous):
+            adjacent = (uid == f'u{int(previous[1:])+1:05d}' and start == 1
+                        and end == len(reader[previous]['paragraphs']))
+        if parts and not adjacent:
+            yield ''.join(''.join(parts).split())
+            parts = []
+        previous, end = uid, span['end_paragraph']
+        parts.extend(reader[uid]['paragraphs'][start-1:end])
+    if parts:
+        yield ''.join(''.join(parts).split())
+
+
+def validate_quotes(book, reader, *, stored_snapshot=False):
+    legacy_quote = False
+    if reader is None:
+        return False
+    for item in citation_items(book):
+        for span in item.get('source_spans', []):
+            uid = span['source_id']
+            require(uid in reader and span['end_paragraph'] <= len(reader[uid]['paragraphs']),
+                    '抽取段落定位超出原文')
     for lesson in book['lessons']:
         for section in lesson['sections']:
-            for text,kind in zip(section['paragraphs'],section.get('paragraph_kinds',[])):
-                if kind=='quote' and reader is not None:
-                    evidence='\n'.join('\n'.join(reader[s['source_id']]['paragraphs'][s['start_paragraph']-1:s['end_paragraph']]) for s in section['source_spans'])
-                    require(re.sub(r'\s+','',text) in re.sub(r'\s+','',evidence), '原文摘录与指定来源文字不一致')
+            kinds = section.get('paragraph_kinds', [])
+            if 'quote' not in kinds:
+                continue
+            passages = list(continuous_passages(section['source_spans'], reader))
+            for text, kind in zip(section['paragraphs'], kinds):
+                if kind == 'quote':
+                    quote = ''.join(text.split())
+                    if any(quote in passage for passage in passages):
+                        continue
+                    # Pre-upgrade immutable shares accepted disjoint spans. Keep the
+                    # saved revision readable, but flag its excerpts for verification.
+                    require(stored_snapshot and quote in ''.join(passages), '原文摘录与指定来源文字不一致')
+                    legacy_quote = True
+    return legacy_quote
 
 
-def render_page(book, state, reader=None, namespace=None, cloud_sync=False, shared=False, can_collect=False):
+def render_page(book, state, reader=None, namespace=None, cloud_sync=False, shared=False, can_collect=False,
+                *, stored_snapshot=False):
     """Render trusted assets; uploaded HTML/JavaScript is never a template."""
     rev = validate(book)
-    validate_session(state, book)
-    validate_quotes(book, reader)
-    payload = canonical({'book': book, 'revision': rev, 'session': state,
-                         'source_reader': reader, 'storage_namespace': namespace, 'cloud_sync': cloud_sync, 'shared': shared, 'can_collect': can_collect})
+    validate_session(state, book, current=rev)
+    warning = validate_quotes(book, reader, stored_snapshot=shared and stored_snapshot)
+    return _render_page(book, rev, state, reader, namespace, cloud_sync, shared, can_collect, warning)
+
+
+def _render_page(book, rev, state, reader, namespace=None, cloud_sync=False, shared=False, can_collect=False,
+                 quote_warning=False):
+    data = {'book': book, 'revision': rev, 'session': state, 'source_reader': reader,
+            'storage_namespace': namespace, 'cloud_sync': cloud_sync, 'shared': shared, 'can_collect': can_collect}
+    if quote_warning:
+        data['quote_warning'] = True
+    payload = canonical(data)
     payload = payload.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
     css = (ROOT / 'assets/reader.css').read_text(encoding='utf-8') + '\n' + (ROOT / 'assets/tutor.css').read_text(encoding='utf-8')
     js = (ROOT / 'assets/tutor.js').read_text(encoding='utf-8')
@@ -514,24 +584,24 @@ def render_page(book, state, reader=None, namespace=None, cloud_sync=False, shar
     return page.replace('/*STYLES*/', css).replace('/*APP*/', js).replace('<!--DATA-->', payload)
 
 
-def build(book, out, state=None, source=None, reader=None):
+def build(book, out, state=None, source=None, reader=None, *, include_source=True):
     rev = validate(book, source)
     if reader is not None:
         require(source is not None, '原文阅读器需要已核验来源')
-        for item in citation_items(book):
-            for span in item.get('source_spans', []):
-                require(span['end_paragraph'] <= len(reader[span['source_id']]['paragraphs']), '抽取段落定位超出原文')
-    state = validate_session(empty_session(book) if state is None else state, book)
+        validate_quotes(book, reader)
+        if not include_source:
+            reader = None
+    state = validate_session(empty_session(book) if state is None else state, book, current=rev)
     out = Path(out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     manifest_path = out / 'manifest.json'
     if manifest_path.exists():
         require(read(manifest_path).get('book_id') == book['book']['id'], '输出目录属于另一本书')
         # Rebuilding must preserve all records already delivered in this package.
-        state = merge_sessions(book, load_session(out / 'session.json', book, required=True), state)
+        state = merge_sessions(book, load_session(out / 'session.json', book, required=True), state, current=rev)
     elif any(out.iterdir()):
         raise ValueError('输出目录非空且没有学习包清单；请使用独立目录')
-    page = render_page(book, state, reader)
+    page = _render_page(book, rev, state, reader)
     (out / 'index.html').write_text(page, encoding='utf-8')
     (out / 'book.md').write_text(book_markdown(book), encoding='utf-8')
     save(out / 'book.json', book)
@@ -580,21 +650,24 @@ def main():
     try:
         book = read(args.book)
         source = read(args.source) if getattr(args, 'source', None) else None
+        reader = None
         if source is not None:
             source_text = Path(args.source).parent / 'source.txt'
             require(source_text.exists(), 'source.txt 缺失')
-            require(hashlib.sha256(source_text.read_bytes()).hexdigest() == source.get('text_sha256'), 'source.txt 已变化，请重新核对来源')
-        rev = validate(book, source)
+            reader = source_reader(source_text, source)
+        if args.command != 'build':
+            rev = validate(book, source)
         session_path = getattr(args, 'session', None) or str(Path(args.book).parent / 'session.json')
         if args.command == 'validate':
+            validate_quotes(book, reader)
             result = {'valid': True, 'revision': rev, 'source_checked': source is not None,
                       'note': '结构与来源定位检查通过；不代表语义忠实或用户已掌握'}
         elif args.command == 'build':
             require(not args.include_source or source is not None, '--include-source 需要 --source')
-            reader = source_reader(Path(args.source).parent / 'source.txt', source) if args.include_source else None
-            result = build(book, args.out, load_session(session_path, book, required=bool(args.session)), source, reader)
+            result = build(book, args.out, load_session(session_path, book, required=bool(args.session)),
+                           source, reader, include_source=args.include_source)
         elif args.command == 'merge':
-            state = merge_sessions(book, load_session(session_path, book), read(args.incoming))
+            state = merge_sessions(book, load_session(session_path, book), read(args.incoming), current=rev)
             save(session_path, state)
             result = {'merged_events': len(state['events']), 'session': session_path}
         elif args.command == 'record':
@@ -614,20 +687,23 @@ def main():
             save(session_path, state)
             result = event
         else:
-            state = load_session(session_path, book)
-            positions = [e for e in state['events'] if e['type'] == 'position' and e['revision'] == rev]
-            positions.sort(key=lambda e: (e['at'], e['id']))
+            state = load_session(session_path, book, required=bool(args.session))
+            events = sorted(state['events'], key=event_order)
+            position = next((e for e in reversed(events) if e['type'] == 'position' and e['revision'] == rev), None)
+            cursor = state.get('reading_cursor')
+            if cursor and cursor['revision'] == rev and (not position or event_order(cursor) >= event_order(position)):
+                position = cursor
             answered = {e['reply_to'] for e in state['events'] if e['type'] == 'answer'}
             result = {'book_id': book['book']['id'], 'revision': rev,
-                      'current_lesson': positions[-1]['lesson_id'] if positions else book['lessons'][0]['id'],
+                      'current_lesson': position['lesson_id'] if position else book['lessons'][0]['id'],
                       'unanswered_questions': [e for e in state['events'] if e['type'] == 'question' and e['id'] not in answered],
                       'current_observations': [e for e in state['events'] if e['type'] == 'observation' and e['revision'] == rev],
                       'historical_events': sum(e['revision'] != rev for e in state['events']),
                       'notes': [e for e in state['events'] if e['type'] in ('note','annotation')],
-                      'recent_events': state['events'][-12:]}
+                      'recent_events': events[-12:]}
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0
-    except (ValueError, OSError, KeyError, TypeError) as e:
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as e:
         print(f'ERROR: {e}', file=sys.stderr)
         return 1
 

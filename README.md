@@ -2,7 +2,7 @@
 
 让 AI 阅读原书、组织教学，生成可以独立使用的完整学习包。老师式讲解、提示与回顾都在包内，交付后无需再次打开 Agent 陪读。
 
-**已发布版本：0.5.0** · [更新日志与升级说明](CHANGELOG.md) · [下载最新正式版](https://github.com/iamzhangg/deep-book-tutor/releases/latest)
+**已发布版本：0.5.1** · [更新日志与升级说明](CHANGELOG.md) · [下载最新正式版](https://github.com/iamzhangg/deep-book-tutor/releases/latest)
 
 已有学习包需使用原数据重建才能取得新界面。请先导出学习记录，保留原书、制作目录和个人配置。
 

@@ -20,7 +20,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from hosting_common import MAX_REQUEST, base_url, private_write, render, require, slug
+from hosting_common import MAX_REQUEST, base_url, page_payload, private_write, render, require, share_fields, slug
 import tutor
 import hosting_views as views
 from hosting_views import BRAND, TAGLINE, GITHUB
@@ -47,16 +47,6 @@ def skill_archive():
         for name in PUBLIC_FILES:
             archive.write(root / name, 'deep-book-tutor/' + name)
     return result.getvalue()
-
-
-def page_payload(page):
-    match = re.search(r'<script type="application/json" id="book-data">(.*?)</script>', bytes(page).decode(), re.S)
-    require(match is not None, '书籍内容需更新后再同步')
-    return json.loads(match.group(1))
-
-
-def validate_cursor(cursor, book):
-    return tutor.validate_reading_cursor(cursor,book)
 
 
 def digest(value):
@@ -102,10 +92,12 @@ def plaza_schema(c):
     c.execute('CREATE INDEX IF NOT EXISTS favorite_count ON favorites(share)')
 
 
+SHARE_ACCESS = """WHERE id=? AND
+    (visible=1 OR EXISTS(SELECT 1 FROM favorites WHERE share=shares.id AND user=?))"""
+
+
 def shared_data(c, ident, user):
-    row = c.execute("""SELECT data FROM shares WHERE id=? AND
-        (visible=1 OR EXISTS(SELECT 1 FROM favorites WHERE share=shares.id AND user=?))""",
-        (ident, user)).fetchone()
+    row = c.execute("SELECT data FROM shares " + SHARE_ACCESS, (ident, user)).fetchone()
     if not row:
         raise BookNotFound()
     return json.loads(row['data'])
@@ -119,7 +111,15 @@ def share_draft(c, user, name, original=False, sha=None):
     payload = page_payload(row['page'])
     reader = payload.get('source_reader')
     require(not original or reader, '此学习包没有附带原文。')
-    return {'book': payload['book'], 'source_reader': reader if original else None}, row['sha'], bool(reader)
+    # Redact before both preview and snapshot creation. Existing immutable snapshots
+    # keep their original revision so collectors' records remain usable.
+    book = share_fields(payload['book'])
+    book['book']['scope_note'] = '分享版'
+    for chapter in book['chapters']:
+        if chapter['coverage'] in ('covered', 'reviewed'):
+            chapter['coverage_note'] = '已覆盖' if chapter['coverage'] == 'covered' else '已核对'
+    shared_reader = {uid: share_fields(unit, 'unit') for uid, unit in reader.items()} if original else None
+    return {'book': book, 'source_reader': shared_reader}, row['sha'], bool(reader)
 
 
 def share_bytes(c):
@@ -142,6 +142,8 @@ class Store:
                     c.execute('''CREATE TABLE IF NOT EXISTS learning_records(
                         user TEXT, book_id TEXT, session TEXT, cursor TEXT, cursor_version INTEGER, size INTEGER,
                         PRIMARY KEY(user,book_id))''')
+                    if not any(r['name'] == 'sync_token' for r in c.execute('PRAGMA table_info(learning_records)')):
+                        c.execute('ALTER TABLE learning_records ADD COLUMN sync_token TEXT')
                 columns = {r['name'] for r in c.execute('PRAGMA table_info(books)')}
                 if columns and 'first_uploaded' not in columns:
                     # Historical first-upload times cannot be reconstructed.
@@ -153,11 +155,13 @@ class Store:
         return policy
 
     @contextlib.contextmanager
-    def db(self):
+    def db(self, *, readonly=False):
         conn = sqlite3.connect(self.database, timeout=15)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute('BEGIN IMMEDIATE')
+            if readonly:
+                conn.execute('PRAGMA query_only = ON')
+            conn.execute('BEGIN' if readonly else 'BEGIN IMMEDIATE')
             yield conn
             conn.commit()
         except Exception:
@@ -221,7 +225,7 @@ class Store:
             return user
 
     def token_user(self, token):
-        with self.db() as c:
+        with self.db(readonly=True) as c:
             row = c.execute('SELECT * FROM users WHERE token=? AND active=1', (digest(token),)).fetchone()
             return dict(row) if row else None
 
@@ -260,18 +264,41 @@ class Store:
                          AND NOT EXISTS(SELECT 1 FROM favorites WHERE share=shares.id)""", (ident,))
 
     def sync_records(self, user, name, value=None, shared=False):
-        with self.db() as c:
+        result, _ = self._sync_records(user, name, value, shared, None)
+        return result
+
+    def read_records(self, user, name, shared, if_none_match):
+        return self._sync_records(user, name, None, shared, if_none_match)
+
+    def _sync_records(self, user, name, value, shared, if_none_match):
+        with self.db(readonly=value is None) as c:
             require(c.execute('SELECT 1 FROM users WHERE id=? AND active=1',(user,)).fetchone(), '账户已停用')
             if shared:
-                book = shared_data(c, name, user)['book']
-                record_user = 'shared:' + user
+                # Share IDs identify immutable snapshots. Recheck access even on 304.
+                if not c.execute("SELECT 1 FROM shares " + SHARE_ACCESS, (name, user)).fetchone():
+                    raise BookNotFound()
+                record_key = ('shared:' + user, 'shared-' + name)
+                identity = name
             else:
-                row=c.execute('SELECT page FROM books WHERE user=? AND slug=?',(user,slug(name))).fetchone()
+                row = c.execute('SELECT book_id,sha FROM books WHERE user=? AND slug=?', (user, slug(name))).fetchone()
                 if not row:
                     raise BookNotFound()
-                book=page_payload(row['page'])['book']
-                record_user = user
-            record_key = (record_user, book['book']['id'])
+                record_key = (user, row['book_id'])
+                identity = row['sha']
+            etag = None
+            if value is None:
+                token = c.execute('SELECT sync_token FROM learning_records WHERE user=? AND book_id=?', record_key).fetchone()
+                # Legacy rows have a NULL token until their first write.
+                version_key = token[0] if token else 'empty'
+                etag = '"' + digest(json.dumps([record_key, identity, version_key])) + '"'
+                if if_none_match == etag:
+                    return None, etag
+            if shared:
+                book = shared_data(c, name, user)['book']
+            else:
+                page = c.execute('SELECT page FROM books WHERE user=? AND slug=?', (user, name)).fetchone()
+                book = page_payload(page['page'])['book']
+            revision = tutor.revision(book)
             record=c.execute('SELECT * FROM learning_records WHERE user=? AND book_id=?',record_key).fetchone()
             state=json.loads(record['session']) if record else tutor.empty_session(book)
             cursor=json.loads(record['cursor']) if record and record['cursor'] else None
@@ -281,16 +308,16 @@ class Store:
                 require(isinstance(value,dict) and set(value)<= {'session','cursor','cursor_version'}, '同步请求无效')
                 incoming=value['session']
                 require(isinstance(incoming,dict) and len(incoming.get('events',[]))<=10000, '学习记录过多，请先导出备份')
-                state=tutor.merge_sessions(book,state,incoming)
+                state=tutor.merge_sessions(book,state,incoming,current=revision)
                 state.pop('reading_cursor',None)  # Cursor writes use an explicit optimistic version below.
                 require(len(state['events'])<=10000, '学习记录过多，请先导出备份')
                 candidate=value.get('cursor')
                 if candidate is not None:
-                    validate_cursor(candidate,book)
+                    tutor.validate_reading_cursor(candidate,book,current=revision)
                     require(type(value.get('cursor_version')) is int and value['cursor_version']>=0, '位置版本无效')
                     if cursor and candidate==cursor:
                         pass  # Retry after a lost response is idempotent.
-                    elif value['cursor_version']==version and candidate['revision']==tutor.revision(book):
+                    elif value['cursor_version']==version and candidate['revision']==revision:
                         cursor=candidate
                         version+=1
                     else:
@@ -301,13 +328,18 @@ class Store:
                 require(size<=RECORD_LIMIT,'本书记录达到 2MB 上限；请导出备份，本地记录仍保留')
                 used=c.execute('SELECT coalesce(sum(size),0) FROM learning_records WHERE user IN (?,?)',(user,'shared:'+user)).fetchone()[0]
                 require(used+size-(record['size'] if record else 0)<=USER_RECORD_LIMIT, '账号学习记录达到 5MB 上限；请导出备份')
-                c.execute('INSERT INTO learning_records VALUES(?,?,?,?,?,?) ON CONFLICT(user,book_id) DO UPDATE SET session=excluded.session,cursor=excluded.cursor,cursor_version=excluded.cursor_version,size=excluded.size',
-                          (*record_key,raw,position,version,size))
-            return {'session':state,'cursor':cursor,'cursor_version':version,'cursor_conflict':conflict,
-                    'revision':tutor.revision(book),'account':user}
+                c.execute("""INSERT INTO learning_records(user,book_id,session,cursor,cursor_version,size,sync_token)
+                             VALUES(?,?,?,?,?,?,?) ON CONFLICT(user,book_id) DO UPDATE SET
+                             session=excluded.session,cursor=excluded.cursor,cursor_version=excluded.cursor_version,
+                             size=excluded.size,sync_token=excluded.sync_token
+                             WHERE learning_records.session IS NOT excluded.session
+                                OR learning_records.cursor IS NOT excluded.cursor""",
+                          (*record_key, raw, position, version, size, secrets.token_hex(16)))
+            return {'session': state, 'cursor': cursor, 'cursor_version': version, 'cursor_conflict': conflict,
+                    'revision': revision, 'account': user}, etag
 
     def session_user(self, cookie):
-        with self.db() as c:
+        with self.db(readonly=True) as c:
             row = c.execute('SELECT users.* FROM users JOIN sessions ON users.id=sessions.user WHERE sessions.key=? AND sessions.expires>? AND users.active=1',
                             (digest(cookie), time.time())).fetchone()
             return dict(row) if row else None
@@ -335,11 +367,12 @@ class Store:
     def publish(self, user, name, value):
         name = slug(name)
         page = render(value, user['id'], cloud_sync=True)
+        sha = hashlib.sha256(page).hexdigest()
         meta = value['book']['book']
         with self.db() as c:
             owner = c.execute('SELECT * FROM users WHERE id=? AND active=1', (user['id'],)).fetchone()
             require(owner is not None, '账户已停用')
-            old = c.execute('SELECT * FROM books WHERE user=? AND slug=?', (user['id'], name)).fetchone()
+            old = c.execute('SELECT book_id,size FROM books WHERE user=? AND slug=?', (user['id'], name)).fetchone()
             require(not old or old['book_id'] == meta['id'], '此路径已属于另一本书，请更换路径')
             used, count = c.execute('SELECT coalesce(sum(size),0),count(*) FROM books WHERE user=?', (user['id'],)).fetchone()
             total = c.execute('SELECT coalesce(sum(size),0) FROM books').fetchone()[0]
@@ -364,13 +397,13 @@ class Store:
                 c.execute('DELETE FROM books WHERE user=? AND slug=?', (user['id'], row['slug']))
             if old:
                 c.execute('UPDATE books SET title=?,page=?,size=?,sha=? WHERE user=? AND slug=?',
-                          (meta['title'], page, len(page), digest(page.decode()), user['id'], name))
+                          (meta['title'], page, len(page), sha, user['id'], name))
             else:
                 latest = c.execute('SELECT coalesce(max(first_uploaded),0) FROM books').fetchone()[0]
                 first_uploaded = max(time.time_ns(), latest + 1)
                 c.execute('INSERT INTO books(user,slug,book_id,title,page,size,sha,first_uploaded) VALUES(?,?,?,?,?,?,?,?)',
-                          (user['id'], name, meta['id'], meta['title'], page, len(page), digest(page.decode()), first_uploaded))
-        return {'url': self.config['base_url'] + 'books/' + name + '/', 'sha256': hashlib.sha256(page).hexdigest(),
+                          (user['id'], name, meta['id'], meta['title'], page, len(page), sha, first_uploaded))
+        return {'url': self.config['base_url'] + 'books/' + name + '/', 'sha256': sha,
                 'bytes': len(page), 'evicted': victims}
 
     def budget(self, size, user='*'):
@@ -401,7 +434,7 @@ def initialize(directory, url, max_users=20, total_mb=500, daily_mb=256, user_da
         CREATE TABLE sessions(key TEXT PRIMARY KEY, user TEXT, expires REAL);
         CREATE TABLE books(user TEXT, slug TEXT, book_id TEXT, title TEXT, page BLOB, size INTEGER, sha TEXT, first_uploaded INTEGER, PRIMARY KEY(user,slug));
         CREATE TABLE traffic(day TEXT, user TEXT, bytes INTEGER, PRIMARY KEY(day,user));
-        CREATE TABLE learning_records(user TEXT, book_id TEXT, session TEXT, cursor TEXT, cursor_version INTEGER, size INTEGER, PRIMARY KEY(user,book_id));
+        CREATE TABLE learning_records(user TEXT, book_id TEXT, session TEXT, cursor TEXT, cursor_version INTEGER, size INTEGER, sync_token TEXT, PRIMARY KEY(user,book_id));
         ''')
         plaza_schema(c)
     store.database.chmod(0o600)
@@ -426,17 +459,19 @@ def handler(store):
 
         def send(self, status, body, mime='application/json', extra=None, user='*', room=False):
             if isinstance(body, dict):
-                body = json.dumps(body, ensure_ascii=False).encode()
+                body = json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode()
             if isinstance(body, str):
                 body = body.encode()
             try:
-                store.budget(len(body), user)
+                if body:
+                    store.budget(len(body), user)
             except ValueError:
                 status, body, mime = 429, b'Daily transfer budget reached.', 'text/plain'
                 extra = None
             self.send_response(status)
             self.send_header('Content-Type', mime if mime in ('image/webp', 'application/zip') else mime + '; charset=utf-8')
-            self.send_header('Content-Length', str(len(body)))
+            if status != 304:
+                self.send_header('Content-Length', str(len(body)))
             art = mime == 'image/webp'
             self.send_header('Cache-Control', 'public, max-age=31536000, immutable' if art else 'private, no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
@@ -502,9 +537,9 @@ def handler(store):
                 record_route=re.fullmatch(r'/v1/(books|shared)/([a-z0-9-]+)/records',p)
                 if record_route:
                     user=self.records_user()
-                    result=store.sync_records(user['id'],record_route[2],shared=record_route[1]=='shared')
-                    etag='"'+digest(json.dumps(result,sort_keys=True))+'"'
-                    if self.headers.get('If-None-Match')==etag:
+                    result, etag = store.read_records(user['id'], record_route[2], record_route[1] == 'shared',
+                                                      self.headers.get('If-None-Match'))
+                    if result is None:
                         return self.send(304,b'',extra={'ETag':etag},user=user['id'])
                     return self.send(200,result,extra={'ETag':etag},user=user['id'])
                 if p == '/skill/download':
@@ -517,7 +552,7 @@ def handler(store):
                     user = self.api_user()
                     if not user:
                         return self.send(401, {'error': '发布凭据无效或已撤销'})
-                    with store.db() as c:
+                    with store.db(readonly=True) as c:
                         used, count = c.execute('SELECT coalesce(sum(size),0),count(*) FROM books WHERE user=?', (user['id'],)).fetchone()
                     return self.send(200, {'user_id': user['id'], 'bytes_used': used, 'bytes_limit': user['quota'], 'books': count,
                                            'book_limit': user['books'], 'storage_policy': store.storage_policy()})
@@ -529,7 +564,7 @@ def handler(store):
                 user = self.reader()
                 uid = user['id'] if user else None
                 if p == '/plaza':
-                    with store.db() as c:
+                    with store.db(readonly=True) as c:
                         rows = c.execute("""SELECT s.id AS slug,title,author,model,original,
                             created AS first_uploaded,NULL AS cursor,owner=? AS mine,
                             count(f.user) AS stars,coalesce(max(f.user=?),0) AS saved
@@ -538,18 +573,19 @@ def handler(store):
                     return self.room(views.plaza(prefix, rows, uid), user=uid or '*')
                 shared = re.fullmatch(r'/shared/([0-9a-f]{32})/', p)
                 if shared:
-                    with store.db() as c:
+                    with store.db(readonly=True) as c:
                         data = shared_data(c, shared[1], uid)
                         can_collect = bool(uid and c.execute('''SELECT 1 FROM shares WHERE id=? AND visible=1
                             AND owner<>? AND NOT EXISTS(SELECT 1 FROM favorites WHERE user=? AND share=shares.id)''',
                             (shared[1], uid, uid)).fetchone())
-                    page = render(data, uid, cloud_sync=bool(uid), shared=True, can_collect=can_collect)
+                    page = render(data, uid, cloud_sync=bool(uid), shared=True, can_collect=can_collect,
+                                  stored_snapshot=True)
                     return self.send(200, page, 'text/html', user=uid or '*')
                 if not user:
                     return self.send(303, '', extra={'Location': prefix + '/login'})
                 draft = re.fullmatch(r'/share/([a-z0-9-]+)(/preview|/original)?', p)
                 if draft:
-                    with store.db() as c:
+                    with store.db(readonly=True) as c:
                         data, sha, attached = share_draft(c, uid, draft[1], draft[2]=='/original')
                     if draft[2]:
                         return self.send(200, render(data, None, shared=True), 'text/html', user=uid)
@@ -557,7 +593,7 @@ def handler(store):
                 if p == '/connect':
                     return self.room(views.entry(prefix, 'connect'), user=uid)
                 if p == '/':
-                    with store.db() as c:
+                    with store.db(readonly=True) as c:
                         rows = c.execute("""SELECT b.slug,b.title,b.size,b.first_uploaded,r.cursor,
                                             0 AS saved,s.id AS live,1 AS visible
                                             FROM books b LEFT JOIN learning_records r
@@ -577,7 +613,7 @@ def handler(store):
                                      user=uid)
                 if p.startswith('/books/') and p.endswith('/'):
                     name = slug(p[7:-1])
-                    with store.db() as c:
+                    with store.db(readonly=True) as c:
                         row = c.execute('SELECT page FROM books WHERE user=? AND slug=?', (user['id'], name)).fetchone()
                     if row:
                         return self.send(200, bytes(row['page']), 'text/html', user=user['id'])

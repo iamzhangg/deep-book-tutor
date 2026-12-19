@@ -26,13 +26,15 @@
 
 用 UTF-8 文本文件配合 `--text-file`，避免把长篇用户内容拼进 shell。单条记录的 `--text` 仅适合短文本。所有事件带唯一 ID、时间及内容版本；并集导入不删除历史。
 
+下例适用于已核对完整原文、允许携带原文的私人学习包。只核验来源或用户要求排除原文时，保留 `--source`，省略 `--include-source`。移动发布与广场分享分别确认是否携带原文。
+
 ```text
 python <skill>/scripts/tutor.py record book.json --session session.json --type position --lesson lesson-1
 python <skill>/scripts/tutor.py record book.json --session session.json --type question --lesson lesson-1 --text-file question.txt
 python <skill>/scripts/tutor.py record book.json --session session.json --type answer --lesson lesson-1 --reply-to <问题事件ID> --text-file answer.txt
 python <skill>/scripts/tutor.py record book.json --session session.json --type observation --lesson lesson-1 --goal goal-1 --support independent --text-file learner-answer.txt --feedback "概念区分准确；边界还需补充" --next-step "补讲限制条件"
 python <skill>/scripts/tutor.py merge book.json --session session.json --incoming browser-session.json
-python <skill>/scripts/tutor.py build book.json --out package --session session.json --source source/source.json
+python <skill>/scripts/tutor.py build book.json --out package --session session.json --source source/source.json --include-source
 ```
 
 `observation` 只由老师根据真实对话记录；网页的阅读勾选不会生成观察。已记录的对话问题被回答后，用 `answer` 的 `reply_to` 连接，闭环状态才会更新。理解观察不是长期掌握认证，不自动授予分数或专家等级。

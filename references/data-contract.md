@@ -31,9 +31,9 @@
 
 可选 `chapters[].guide` 含 `paragraphs: [导读段落]`、`steps: [{label, text}]`、`source_ids` 和可选 `source_spans`。steps 至少两项，按本章原顺序绘制结构，首讲在正文前展示。导读与节点只忠实转述原文，不加入 AI 判断或推测作者目的；各章逐一核对，旧包未提供时不自动拼接小节标题冒充导读。
 
-可选 `sections[].paragraph_kinds` 与 paragraphs 等长，逐项为 `quote/book/interpretation/extension`。quote 是逐字原文，渲染为标有“原文摘录”的引用块；book 是“原书内容 · 转述”；interpretation 是“AI 解读”；extension 是“补充材料”。带 quote 必须有精确 source_spans，携带原文构建或渲染时校验引文文字出现在指定范围内（忽略空白差异）；这不替代人工语境核对。带 book/quote 必须有来源，extension 须有 basis。旧数据无此字段时按 section.kind 呈现，book 不自动显示成逐字引文。各目标 evidence 应写具体自查表现，校验拒绝不同目标重复相同 evidence。
+可选 `sections[].paragraph_kinds` 与 paragraphs 等长，逐项为 `quote/book/interpretation/extension`。quote 是逐字原文，渲染为标有“原文摘录”的引用块；book 是“原书内容 · 转述”；interpretation 是“AI 解读”；extension 是“补充材料”。带 quote 必须有精确 source_spans，指定 `--source` 校验或构建时，以及携带原文渲染时，核对引文是否连续出现在指定范围内（忽略空白差异）。只允许拼接相邻段落，跨单元时要求上一单元末段接下一单元首段；这不替代人工语境核对。带 book/quote 必须有来源，extension 须有 basis。旧数据无此字段时按 section.kind 呈现，book 不自动显示成逐字引文。各目标 evidence 应写具体自查表现，校验拒绝不同目标重复相同 evidence。
 
-sections 可选 `source_spans: [{"source_id":"u00001","start_paragraph":2,"end_paragraph":4}]`。来源须属于本 section.source_ids，区间从 1 开始，指 source.txt 对应单元内去空行后的抽取文本行；启用阅读器构建时验证上界。未填写时只定位单元。原文来源视图由 build 的 `--include-source --source ...` 显式生成，属于私人包；不改变 book.json 的内容版本。
+sections 可选 `source_spans: [{"source_id":"u00001","start_paragraph":2,"end_paragraph":4}]`。来源须属于本 section.source_ids，区间从 1 开始，指 source.txt 对应单元内去空行后的抽取文本行；提供 `--source` 即验证上界。未填写时只定位单元。原文来源视图由 build 的 `--include-source --source ...` 显式生成，属于私人包；不改变 book.json 的内容版本。
 
 全书地图另支持以下两种结构，仅供顶层 orientation 使用。每个节点沿用 label、text、source_ids、source_spans、detail 和 lesson_id，增加图内唯一的 id（字母、数字、下划线或短横线，首位字母或数字）及 parents 数组。节点须有来源，父节点先于子节点列出，禁止自指、重复边与循环。
 - mindmap 表示层级。首项为唯一根节点，parents 为空，其他项各引用一个父节点。先列同层兄弟，再依次列各自的子节点，减少交叉。
@@ -76,7 +76,7 @@ chapters 可用 `counts_for_progress: false` 标记序言／附录等辅助内�
 
 顶层 `schema_version: 1`、`book_id`、`events[]`。事件必须通过脚本或页面生成。每事件有唯一 `id`、带时区的 `at`、当前 book.json 的 SHA-256 `revision`、`type`；普通事件带 `lesson_id`，annotation 用 target 定位（原文笔记不必有讲次）。只追加，不改写已有事件。同 ID 不同内容拒绝合并。
 
-可选 `reading_cursor` 保存最后阅读位置，字段为 `id, at, revision, lesson_id, anchor, offset`。anchor 是 lesson-start、section-N-paragraph-N 或 takeaway，offset 为段落内 0–1 比例。它是可替换的最后位置，不是理解证据；事件历史仍只追加。离线 JSON 合并按时间和 ID 取最新 cursor；云端位置另用服务器版本检查，拒绝过时设备覆盖，不能用本机时间绕过该检查。内容版本不符时保留历史但不直接跳转。
+可选 `reading_cursor` 保存最后阅读位置，字段为 `id, at, revision, lesson_id, anchor, offset`。anchor 是 lesson-start、section-N-paragraph-N 或 takeaway，offset 为段落内 0–1 比例。它是可替换的最后位置，不是理解证据；事件历史仍只追加。离线 JSON 合并优先保留当前内容版本的 cursor，再按实际时间和 ID 取最新。离线续读和 `resume` 在当前版本的 position 与 cursor 中按相同顺序选择最近位置；云端位置另用服务器版本检查，拒绝过时设备覆盖，不能用本机时间绕过该检查。内容版本不符时保留历史但不直接跳转。
 
 | type | 额外字段 | 含义 |
 | --- | --- | --- |

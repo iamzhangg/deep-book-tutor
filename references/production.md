@@ -48,11 +48,13 @@ EPUB 的一个 spine 文件可能包含许多章，不能把 units 数当章节�
 
 ## 生成与检查
 
-依照 [数据契约](data-contract.md) 写入数据。运行 validate 后修复结构或来源错误，再运行 build，两次都提供 `--source source/source.json`。校验器核对哈希和引用是否存在，原书忠实度仍需读者代理人工核对。
+依照 [数据契约](data-contract.md) 写入数据。运行 validate 后修复结构或来源错误，再运行 build，两次都提供 `--source source/source.json`。两条命令都会核对抽取文件哈希、来源定位、段落上下界与引文连续性。制作时仍需回到原书核对语境和归属。
+
+下例适用于已核对完整原文、允许携带原文的私人学习包。只核验来源或用户要求排除原文时，保留 `--source`，省略 `--include-source`。移动发布与广场分享分别确认是否携带原文。
 
 ```text
 python <skill>/scripts/tutor.py validate <书目录>/book.json --source <书目录>/source/source.json
-python <skill>/scripts/tutor.py build <书目录>/book.json --out <书目录>/package --source <书目录>/source/source.json
+python <skill>/scripts/tutor.py build <书目录>/book.json --out <书目录>/package --source <书目录>/source/source.json --include-source
 ```
 
 首次没有记录时省略 `--session`，默认读取书目录下已有 session.json，没有则从空记录开始。指定 `--session` 时文件必须存在，路径错误会停止。重建会将传入记录与包内 session.json 做事件并集合并；同 ID 内容冲突或包内记录缺失／损坏时，在写入页面前停止，不用空记录覆盖已有历史。浏览器未导出的笔记仍须先导出才能合入文件。
