@@ -49,7 +49,58 @@ PATHS = {
     'exit': 'M10 4H4v16h6m-1-8h13m-5-5 5 5-5 5',
     'mark': 'M6 3h12v18l-6-4-6 4z',
     'copy': 'M9 9h11v12H9zM5 15H3V3h11v2',
+    'share': 'M4 12v9h16v-9M12 15V3m-5 5 5-5 5 5',
+    'star': 'm12 3 3 6 6.5 1-4.7 4.6 1.1 6.4-5.9-3-5.9 3 1.1-6.4L2.5 10 9 9Z',
+    'plaza': 'M3 20V9a4.5 4.5 0 0 1 9 0v11m0-11a4.5 4.5 0 0 1 9 0v11M2 20h20',
 }
+
+# Reuse six engraved plates across a catalogue, regardless of its length.
+# These are decorative. The caption always carries the full, accessible title.
+PLATES = '''<svg aria-hidden="true" width="0" height="0" style="position:absolute"><defs>
+  <g id="plate-0">
+    <circle cx="110" cy="32" r="15" fill="currentColor"/>
+    <path d="M-5 63Q66 32 169 64V110H-5" fill="var(--accent)"/>
+    <path d="M-5 38Q34 35 82 64T170 83V110H-5Z" fill="var(--base)"/>
+    <path d="M-5 43Q34 40 82 69T170 88M-5 48Q34 45 82 74T170 93M-5 53Q34 50 82 79T170 98M-5 58Q34 55 82 84T170 103M-5 63Q34 60 82 89T170 108M-5 68Q34 65 82 94T170 113"/>
+    <path d="M-5 98Q43 96 77 76T170 42V110H-5Z" fill="var(--accent)"/>
+    <path d="M-5 103Q43 101 77 81T170 47M-5 108Q43 106 77 86T170 52M-5 113Q43 111 77 91T170 57M-5 118Q43 116 77 96T170 62"/>
+  </g>
+  <g id="plate-1">
+    <circle cx="84" cy="62" r="48"/><circle cx="84" cy="62" r="43"/>
+    <path d="M0 62Q84 -19 168 62Q84 143 0 62Z" fill="var(--accent)"/>
+    <circle cx="84" cy="62" r="31" fill="var(--base)"/><circle cx="84" cy="62" r="26"/>
+    <circle cx="84" cy="62" r="17" fill="currentColor"/>
+    <path d="M84 0V124M0 62H168M66 23 51 0M102 23 117 0M66 101 51 124M102 101 117 124"/>
+  </g>
+  <g id="plate-2">
+    <circle cx="49" cy="28" r="13" fill="currentColor"/>
+    <path d="M102 8V63H79ZM107 22V63H121Z" fill="var(--accent)"/>
+    <path d="M71 68H127L119 77H82Z" fill="currentColor"/>
+    <path d="M-3 60Q22 56 64 69T163 56V110H-3Z" fill="var(--base)"/>
+    <path d="M-3 65Q22 61 64 74T163 61M-3 70Q22 66 64 79T163 66M-3 75Q22 71 64 84T163 71M-3 80Q22 76 64 89T163 76M-3 85Q22 81 64 94T163 81M-3 90Q22 86 64 99T163 86M-3 95Q22 91 64 104T163 91"/>
+  </g>
+  <g id="plate-3">
+    <path d="M16 105V52a26 26 0 1 1 52 0V105M25 105V52a17 17 0 1 1 34 0V105M108 105V46a27 27 0 0 1 54 0V105"/>
+    <path d="M48 105V39a36 36 0 1 1 72 0V105Z" fill="var(--accent)"/>
+    <path d="M56 105V39a28 28 0 1 1 56 0V105Z" fill="var(--base)"/>
+    <circle cx="84" cy="39" r="12" fill="currentColor"/>
+    <path d="M0 67H160M0 79H160M68 67 30 105M100 67 138 105M84 67V105M0 95H160"/>
+  </g>
+  <g id="plate-4">
+    <circle cx="84" cy="61" r="46"/><circle cx="84" cy="61" r="38"/>
+    <ellipse cx="84" cy="61" rx="84" ry="20" transform="rotate(-25 84 61)"/>
+    <path d="M84 3V113M26 61H142M129 15 39 107M129 107 39 15" stroke-dasharray="2 3"/>
+    <circle cx="84" cy="61" r="19" fill="currentColor"/><circle cx="45" cy="37" r="6" fill="var(--accent)"/>
+    <circle cx="139" cy="20" r="3" fill="currentColor"/>
+  </g>
+  <g id="plate-5">
+    <circle cx="67" cy="27" r="15" fill="currentColor"/>
+    <path d="M-3 80 44 33 88 77 130 35 167 72V105H-3Z" fill="var(--accent)"/>
+    <path d="M-3 91 36 52 58 74 111 21 165 75V105H-3Z" fill="var(--base)"/>
+    <path d="M35 103 111 27 166 82M41 103 111 33 166 88M47 103 111 39 166 94M53 103 111 45 166 100M59 103 111 51 166 106M65 103 111 57 166 112"/>
+    <path d="M-3 68 33 48 85 100H-3Z" fill="var(--accent)"/>
+  </g>
+</defs></svg>'''
 
 
 def icon(name):
@@ -141,7 +192,7 @@ def header(prefix, member, guide=False):
         links = f'''<a href="{prefix}/skill">{icon('book')}使用指南</a>
             <a href="{prefix}/connect">{icon('link')}连接读书 Skill</a>
             <form method="post" action="{prefix}/logout"><button title="退出登录" aria-label="退出登录">{icon('exit')}</button></form>'''
-    links = f'<a href="{prefix}/plaza">书屋广场</a>' + links
+    links = f'<a href="{prefix}/plaza">{icon("plaza")}书屋广场</a>' + links
     return f'<header class="bar"><div class="wrap">{brand(prefix)}<nav>{links}</nav></div></header>'
 
 
@@ -200,7 +251,7 @@ def book_time(row):
 
 def action_form(prefix, action, ident, label, warning=''):
     form = f'''<form method="post" action="{prefix}/{action}/{ident}">
-        <button class="text-link">{label}</button></form>'''
+        <button class="text-link">{icon("star") if action == "collect" else ""}{label}</button></form>'''
     if warning:
         return f'<details><summary>{label}</summary><p>{warning}</p>{form}</details>'
     return form
@@ -232,7 +283,7 @@ def book_card(prefix, row, public=False, member=False):
         elif member:
             action = action_form(prefix, 'collect', ident, '收藏到书架')
         else:
-            action = f'<a href="{prefix}/login/{ident}">登录后收藏</a>'
+            action = f'<a href="{prefix}/login/{ident}">{icon("star")}登录后收藏</a>'
     elif row['saved']:
         info = '<span>广场收藏' + ('' if row['visible'] else ' · 已撤下') + '</span>'
         action = action_form(prefix, 'remove', ident, '取消收藏',
@@ -240,10 +291,11 @@ def book_card(prefix, row, public=False, member=False):
     elif row['live']:
         action = withdraw(prefix, row['live'])
     else:
-        action = f'<a href="{prefix}/share/{ident}">分享到广场</a>'
+        action = f'<a href="{prefix}/share/{ident}">{icon("share")}分享到广场</a>'
     return f'''<li data-stars="{stars}" data-read="{date.timestamp() if row['cursor'] else 0}"><a class="book" href="{prefix}/{route}/{ident}/">
         <div class="binding tone-{color}" aria-hidden="true">
-            <span>GIOMETRY</span><b>{title}</b><i></i>
+            <span>GIOMETRY</span><b>{title}</b>
+            <svg viewBox="0 0 160 100"><use href="#plate-{color}"/></svg>
         </div><div class="caption"><h3>{title}</h3>{info}
         <span>{label if when else "学习包"} {when}</span></div>
         </a><div class="book-action">{action}</div></li>'''
@@ -261,8 +313,9 @@ def shelf(prefix, user, rows, oldest, detached=()):
         featured = recent[0] if recent else rows[0]
         kicker = '最近阅读' if recent else ('新近上架' if featured['first_uploaded'] else '书架选读')
         action = '继续阅读' if recent else '打开书籍'
+        title_class = ' class="long-title"' if len(featured["title"]) > 18 else ''
         hero = f'''<span class="overline">{icon("mark")}{kicker}</span>
-            <h1>{escape(featured["title"])}</h1>
+            <h1{title_class}>{escape(featured["title"])}</h1>
             <a class="paper" href="{"shared" if featured["saved"] else "books"}/{escape(featured["slug"])}/">{action} {icon("arrow")}</a>'''
         cards = ''.join(book_card(prefix, row) for row in rows)
         collection = catalogue(cards, total)
@@ -291,7 +344,7 @@ def catalogue(cards, total, public=False):
     search = '搜索书名或作者' if public else '搜索书名'
     options = ('<option value="new">最新分享</option><option value="stars">最多收藏</option>'
                if public else '<option value="new">最新上架</option><option value="recent">最近阅读</option><option value="name">书名顺序</option>')
-    return f'''<section class="collection"><div class="tools">
+    return f'''<section class="collection">{PLATES}<div class="tools">
             <h2>{title} <span role="status">{total} 本</span></h2>
             <div class="filters" hidden>
               <label>{icon('search')}<input type="search" aria-label="{search}" placeholder="{search}"></label>

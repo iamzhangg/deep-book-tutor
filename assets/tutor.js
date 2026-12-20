@@ -318,6 +318,7 @@
           plot.append(columns[level]);
         }
         const b=button('',()=>select(n.id));
+        if(network && level===0 && Array.from(n.label).length<=3)b.className='monogram';
         if(n.relation)b.append(el('small',n.relation));
         b.append(el('span',n.label));
         columns[level].append(b);
@@ -358,8 +359,8 @@
   function overviewMaps(root,charts){
     if(!charts?.length)return;
     const labels={mindmap:'思维导图',causal:'因果与判断',relationships:'人物关系',chain:'全书主线',timeline:'时间线',comparison:'对照'};
-    const nav=el('div',undefined,'map-switch'),stage=el('div');
-    if(charts.length>1)root.append(nav);
+    const nav=el('div',undefined,'map-switch'),stage=el('div',undefined,'map-stage');
+    if(charts.length>1)root.querySelector('.map-heading').append(nav);
     root.append(stage);
     function display(i){
       activeMap=i;
@@ -416,6 +417,7 @@
   function orientation(root,items=[]) {
     items.forEach(v=>{
       const box=el('section',undefined,'orientation');box.append(el('h3',v.title),el('span',kinds[v.kind],'tag'));
+      box.dataset.chart=v.type;
       if(view==='overview'){
         if(['mindmap','causal'].includes(v.type) || (v.type==='relationships' && v.items.every(n=>n.people))){
           drawGraph(box,v);
@@ -525,14 +527,17 @@
       if(!previous||order(e,previous)>0)reviews.set(e.lesson_id,e);
     }
     book.lessons.forEach((l,i)=>{
-      const b=button(`${String(i+1).padStart(2,'0')} · ${l.title}${reviews.get(l.id)?.value?' ✓':''}`,()=>navigate(l.id));
+      const b=button('',()=>navigate(l.id));
+      b.append(el('span',String(i+1).padStart(2,'0'),'folio'),el('span',l.title+(reviews.get(l.id)?.value?' ✓':'')));
       b.setAttribute('aria-current',String(view==='lesson' && current===l.id));nav.append(b);
     });
     const count=[...reviews.values()].filter(e=>e.value).length;
     $('progress').textContent=`已阅读 ${count} / ${book.lessons.length} 讲`;renderSearch();
   }
   function overview(root) {
-    root.append(el('h2','全书地图'));
+    const heading=el('div',undefined,'map-heading');
+    heading.append(el('h2','全书地图'));
+    root.append(heading);
     overviewMaps(root,book.orientation);
     root.append(el('h3','这次想学会什么'));
     book.goals.forEach(g=>{
@@ -596,6 +601,7 @@
   function lesson(root) {
     const l=lessons.get(current), idx=book.lessons.indexOf(l);
     root.append(el('span',`第 ${idx+1} 讲 / 共 ${book.lessons.length} 讲`,'kicker'),el('h2',l.title),el('p',l.question,'intro'));
+    if(Array.from(l.title).length>24)root.querySelector('h2').classList.add('long-title');
     root.querySelector('.kicker').dataset.readingAnchor='lesson-start';
     root.append(el('p','对应原书：'+l.chapter_ids.map(id=>chapters.get(id).title).join(' · '),'muted'));
     const progressChapters=book.chapters.filter(c=>c.counts_for_progress!==false);
@@ -638,6 +644,7 @@
         return;
       }
       const flow=el('div',undefined,'visual-flow');
+      flow.dataset.chart=v.type;
       v.items.forEach((item,i)=>{ const node=el('div',undefined,'visual-node'); node.append(el('strong',(v.type==='comparison'?'':`${i+1}. `)+item.label),el('p',item.text)); if(v.kind)node.append(cite(item.source_ids,item.source_spans)); flow.append(node); });
       box.append(flow);if(v.basis)box.append(el('p','补充依据：'+v.basis,'muted'));root.append(box);
     });
@@ -763,7 +770,11 @@
   function recordsView(root){
     root.append(el('h2','我的记录'),el('p','回看笔记和划线摘录，也可以回到当时的位置继续阅读。','intro'));
     const events=state.events.filter(e=>!['position','review'].includes(e.type)).slice().sort(order).reverse();
-    if(!events.length)root.append(el('p','还没有记录。阅读时选中文字记笔记，也可以在每讲末尾留下想法。','empty'));
+    if(!events.length){
+      const empty=el('div',undefined,'empty');
+      empty.append(el('h3','还没有记录'),el('p','阅读时选中文字记笔记，也可以在每讲末尾留下想法。'),button('去读讲解',resumeLearning));
+      root.append(empty);
+    }
     for(const e of events){
       const card=el('article',undefined,'record-card');
       card.append(el('span',e.revision===revision?'当前内容版本':'历史内容版本','tag'),el('h3',names[e.type]+' · '+eventTitle(e)),el('small',e.at));
@@ -823,6 +834,7 @@
   function download(name,text,mime){const url=URL.createObjectURL(new Blob([text],{type:mime}));const a=el('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
   function notes(){return '# '+meta.title+' · 学习记录\n\n阅读标记不等于掌握。\n\n'+state.events.filter(e=>e.type!=='position').map(e=>`## ${names[e.type]} · ${eventTitle(e)}\n${e.at} · ${e.revision===revision?'当前版本':'历史版本'}\n\n${e.type==='annotation'?'选中文字：\n'+e.quote.split('\n').map(line=>'> '+line).join('\n')+'\n\n':''}${e.text??e.value??''}\n${e.type==='observation'?`\n${supports[e.support]}\n反馈：${e.feedback}\n下一步：${e.next_step}`:''}`).join('\n\n');}
   $('book-title').textContent=meta.title;$('book-meta').textContent=meta.author+' · '+meta.genre;
+  if(Array.from(meta.title).length>24)$('cover').classList.add('long-title');
   $('source-edition').textContent=meta.edition;
   if(meta.introduction?.length){
     const intro=$('book-introduction');intro.hidden=false;

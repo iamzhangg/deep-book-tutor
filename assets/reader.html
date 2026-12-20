@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-theme="midnight">
+<html lang="zh-CN" data-theme="midnight" data-reader-version="3">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title><!--TITLE--> · 深度伴读</title><style>/*STYLES*/</style></head>
 <body class="show-sources">
@@ -7,9 +7,14 @@
 <div class="page tutor-page">
   <nav class="toolbar" id="toolbar" aria-label="学习工具">
     <button id="menu" aria-controls="directory" aria-expanded="false">目录</button>
-    <a href="#cover" class="brand" id="home"><i aria-hidden="true"></i><!--TITLE--></a>
+    <a href="#cover" class="brand" id="home"><svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.3">
+      <path d="M5 39V22a19 19 0 0 1 38 0v17L24 45 5 39Zm0-12 19 6 19-6M5 33l19 6 19-6M24 33v12"/>
+      <circle fill="var(--gold)" stroke="none" cx="24" cy="17" r="5"/><path d="m5 24 10-4 12 6 9-5 7 3"/>
+    </svg><span><!--TITLE--></span></a>
     <button id="overview">全书地图</button><button id="original">原文阅读</button><button id="continue" aria-label="继续学习">讲解</button><button id="records">我的记录</button>
-    <details class="tools" id="tools"><summary>设置</summary><div>
+    <details class="tools" id="tools"><summary><svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
+      <path d="M1 6h4m4 0h10M1 14h10m4 0h4"/><circle cx="7" cy="6" r="2"/><circle cx="13" cy="14" r="2"/>
+    </svg>设置</summary><div>
       <fieldset id="theme">
         <legend>阅读配色</legend>
         <div class="palettes">
@@ -23,12 +28,64 @@
     <div class="transfer"><button id="export">导出学习记录 JSON</button><button id="export-md">导出笔记 Markdown</button><label class="file-label">导入学习记录<input id="import" type="file" accept=".json,application/json"></label><small id="record-help">本机自动保存。换设备、移动文件或备份时，可导出 JSON 后导入。</small></div>
     </div></details>
   </nav>
-  <header class="tutor-hero" id="cover"><div><p class="eyebrow" id="edition-label">深度伴读 · 离线学习包</p><h1 id="book-title"></h1><p id="book-meta" class="muted"></p><p id="core-question" class="lead"></p><p id="reading-notice" hidden></p><button id="start">开始 / 继续学习</button></div><section id="book-introduction" aria-label="读这本书之前" hidden></section></header>
+  <header class="tutor-hero" id="cover">
+    <div class="binding" aria-hidden="true">
+      <svg viewBox="0 0 204 276" fill="none" stroke="currentColor" stroke-width="1">
+        <defs>
+          <clipPath id="window"><path d="M39 223V105a67 67 0 0 1 134 0v118Z"/></clipPath>
+          <pattern id="water" width="10" height="4" patternUnits="userSpaceOnUse"><path d="M0 2h10" stroke-width=".65"/></pattern>
+          <pattern id="hatch" width="5" height="5" patternTransform="rotate(33)" patternUnits="userSpaceOnUse"><path d="M1 0v5" stroke-width=".8"/></pattern>
+          <path id="ridge" d="M31 139 67 117 85 124 115 104 128 109 153 91 185 112"/>
+        </defs>
+        <path d="M18 10h176v256H18z" opacity=".45"/>
+        <path d="M32 229V105a74 74 0 0 1 148 0v124H32Z" opacity=".65"/>
+        <path d="M39 223V105a67 67 0 0 1 134 0v118Z"/>
+        <g clip-path="url(#window)">
+          <circle cx="88" cy="90" r="17" fill="currentColor"/>
+          <circle cx="88" cy="90" r="23" opacity=".65"/>
+          <circle cx="88" cy="90" r="29" opacity=".4"/>
+          <path d="M113 74q4-2 8 1 2-5 8-5m-4 14q4-1 6 1 2-4 6-4" stroke-width="1.4"/>
+          <use href="#ridge" fill="var(--plate)"/>
+          <use href="#ridge" y="5"/><use href="#ridge" y="10"/><use href="#ridge" y="15"/>
+          <path d="M30 107q38 4 68 29t88 13v18H30Z" fill="var(--plate)"/>
+          <path d="M30 107q38 4 68 29t88 13v18H30Z" fill="url(#hatch)"/>
+          <path d="M32 147q55 6 90-14t57-17v49H32Z" fill="var(--plate)"/>
+          <path d="M36 151q51 6 88-14t55-16m-142 35q54 5 90-15t52-15m-136 35q52 5 86-15t50-15"/>
+          <path d="M34 159h148v72H34z" fill="var(--plate)"/>
+          <path d="M34 159h148v72H34z" fill="url(#water)" opacity=".68"/>
+          <path d="M89 191h35l-6 5H95Zm18-25-13 22h13zm4 7 9 15h-9z" fill="currentColor" stroke="var(--plate)"/>
+          <path d="M99 201h15m-11 5h12m-17 5h12" stroke-width="1.8"/>
+          <path d="M27 183q36 2 53 46H27Zm151 10q-38 2-54 36h54Z" fill="var(--plate)"/>
+          <path d="M27 188q32 3 48 41m-48-36q27 3 42 36m-42-31q22 3 36 31m115-30q-33 2-47 30m47-25q-27 2-40 25m40-20q-20 2-32 20"/>
+        </g>
+        <path d="M76 246h21m18 0h21"/><path d="m106 241 4 5-4 5-4-5Z" fill="currentColor"/>
+      </svg>
+    </div>
+    <div class="frontispiece">
+      <p class="eyebrow" id="edition-label">深度伴读 · 离线学习包</p>
+      <h1 id="book-title"></h1><p id="book-meta" class="muted"></p>
+      <p id="core-question" class="lead"></p><p id="reading-notice" hidden></p>
+      <div class="reading-actions">
+        <button id="start">开始 / 继续学习<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 12h19m-7-7 7 7-7 7"/></svg></button>
+      </div>
+    </div>
+    <section id="book-introduction" aria-labelledby="intro-title" hidden>
+      <h2 id="intro-title">读这本书之前</h2>
+    </section>
+  </header>
   <div id="cloud-tools" hidden><a id="shelf-link">返回书架</a><span id="sync-status" role="status" aria-live="polite"></span><button id="sync-now">立即同步</button></div>
 
   <p id="status" role="status" aria-live="polite"></p>
   <div class="reader-layout">
-    <aside class="toc" id="directory" aria-label="讲次目录"><form id="search-form" role="search"><label for="search">搜索这本学习包</label><p id="search-scope" class="muted">范围：各讲标题、正文、图解与思考内容。</p><div class="search-input-row"><input id="search" type="search" placeholder="搜索讲解" aria-describedby="search-scope" aria-controls="search-results"><button type="submit">搜索</button></div></form><section id="search-panel" hidden><h3 class="search-heading">搜索结果</h3><p id="search-summary" role="status" aria-live="polite" tabindex="-1"></p><div id="search-suggestions"></div><button id="clear-search" type="button">清除搜索</button><div id="search-results" aria-label="搜索结果"></div></section><p id="progress" class="muted"></p><nav id="lesson-nav" aria-label="教学主题"></nav></aside>
+    <aside class="toc" id="directory" aria-label="讲次目录">
+      <form id="search-form" role="search"><label for="search">搜索这本学习包</label>
+        <div class="search-input-row"><input id="search" type="search" placeholder="搜索讲解" aria-describedby="search-scope" aria-controls="search-results"><button type="submit" aria-label="搜索"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button></div>
+        <p id="search-scope" class="muted">范围：各讲标题、正文、图解与思考内容。</p>
+      </form>
+      <section id="search-panel" hidden><h3 class="search-heading">搜索结果</h3><p id="search-summary" role="status" aria-live="polite" tabindex="-1"></p><div id="search-suggestions"></div><button id="clear-search" type="button">清除搜索</button><div id="search-results" aria-label="搜索结果"></div></section>
+      <div class="toc-heading"><strong>讲次目录</strong><span id="progress" class="muted"></span></div>
+      <nav id="lesson-nav" aria-label="教学主题"></nav>
+    </aside>
     <main id="content" class="reading-surface" tabindex="-1"></main>
   </div>
   <footer><details id="source-info"><summary>来源与版本</summary><p id="source-edition"></p></details></footer>
