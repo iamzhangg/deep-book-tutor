@@ -1,0 +1,12 @@
+/* Inlined in both the reading room and standalone books. No network dependency. */
+:root {
+  --font-system: system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
+  --font-sans: "Source Han Sans SC", "Source Han Sans CN", "思源黑体", "Noto Sans CJK SC",
+    "Noto Sans SC", "PingFang SC", "Microsoft YaHei", var(--font-system);
+  --font-serif: "Source Han Serif SC", "Source Han Serif CN", "思源宋体", "Noto Serif CJK SC",
+    "Noto Serif SC", "Songti SC", "STSong", "SimSun", serif;
+  --font-number: Georgia, "Times New Roman", serif;
+  --font-title: Georgia, "Times New Roman", var(--font-serif);
+}

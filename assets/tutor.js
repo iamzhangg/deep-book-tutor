@@ -818,7 +818,7 @@
     if(e.key!=='Escape')return;
     if($('tools').open){
       $('tools').open=false;
-      $('tools').querySelector('summary').focus();
+      $('tools').querySelector('summary').focus({preventScroll:true});
     }else if(document.body.classList.contains('drawer')){
       setDirectory(false);
       $('menu').focus();
@@ -879,6 +879,55 @@
     document.documentElement.dataset.theme=value;
     if(!guest)try{localStorage.setItem(key+':theme',value);}catch{}
   };
+  const typography=$('typography'), typeKey=key+':typography', sizeControl=$('reading-size');
+  const fonts=[...typography.querySelectorAll('[name=reading-font]')];
+  const spacings=[...typography.querySelectorAll('[name=reading-spacing]')];
+  function applyTypography(settings,save=false){
+    const font=fonts.find(option=>option.value===settings?.font)||fonts.find(option=>option.value==='serif');
+    const spacing=spacings.find(option=>option.value===settings?.spacing)||spacings.find(option=>option.value==='normal');
+    const n=settings?.size;
+    const size=Number.isInteger(n) && n>=Number(sizeControl.min) && n<=Number(sizeControl.max)?n:18;
+    // Keep the same point in the visible paragraph through reflow, without
+    // rebuilding highlighted text or treating the adjustment as a new cursor.
+    const top=readingTop();
+    let anchor,offset;
+    if(save && window.scrollY>0 && (view==='lesson' || view==='original')){
+      // Flush a real scroll still inside its debounce period before changing the layout.
+      captureCursor();
+      scrollIntent=false;
+      for(const node of $('content').querySelectorAll('p,h2,h3,h4')){
+        const rect=node.getBoundingClientRect();
+        if(!rect.height || rect.bottom<=top)continue;
+        if(rect.top>=innerHeight)break;
+        anchor=node;
+        offset=rect.top>top?top-rect.top:(top-rect.top)/rect.height;
+        break;
+      }
+    }
+    font.checked=spacing.checked=true;
+    sizeControl.value=size;
+    $('size-value').value=size+' px';
+    const html=document.documentElement;
+    html.dataset.readingFont=font.value;
+    html.dataset.readingSpacing=spacing.value;
+    html.style.setProperty('--reading-size',size+'px');
+    if(anchor){
+      const rect=anchor.getBoundingClientRect();
+      window.scrollBy(0,rect.top+(offset<0?offset:offset*rect.height)-top);
+    }
+    if(save && !guest)try{
+      localStorage.setItem(typeKey,JSON.stringify({font:font.value,size,spacing:spacing.value}));
+    }catch{}
+  }
+  let savedType;
+  if(!guest)try{savedType=JSON.parse(localStorage.getItem(typeKey));}catch{}
+  applyTypography(savedType);
+  typography.oninput=()=>applyTypography({
+    font:fonts.find(option=>option.checked)?.value,
+    size:sizeControl.valueAsNumber,
+    spacing:spacings.find(option=>option.checked)?.value
+  },true);
+  $('type-reset').onclick=()=>applyTypography(null,true);
   $('export').onclick=()=>{saveNote?.();download(meta.id+'-session.json',JSON.stringify({...state,...(cursor?{reading_cursor:cursor}:{})},null,2),'application/json');};
   $('export-md').onclick=()=>{saveNote?.();download(meta.id+'-notes.md',notes(),'text/markdown;charset=utf-8');};
   $('import').onchange=async e=>{
@@ -975,9 +1024,16 @@
     $('sync-status').textContent=pendingMessage();
     $('sync-status').dataset.state='pending';
   }
+  const readCommand=cloud ? location.hash : '';
+  if(readCommand==='#restart' || readCommand==='#read')history.replaceState(null,'',location.pathname);
   function autoResume(){
     if(resumeDone || interacted)return;resumeDone=true;
     const target=resumeTarget();
+    // giometry-direct-read: wait for the remote cursor before choosing the first lesson.
+    if(readCommand==='#restart' || (!target && readCommand==='#read')){
+      navigate(book.lessons[0].id);
+      return;
+    }
     if(!target)return;
     current=target.lesson_id;view='lesson';render();
     if(target===cursor)restoreCursor(target);
@@ -1053,16 +1109,22 @@
       $('sync-status').dataset.state='error';if(!initialized)autoResume();
     }finally{busy=false;if(dirty||pendingCursor){clearTimeout(syncTimer);syncTimer=setTimeout(syncNow,15000);}}
   }
-  window.addEventListener('wheel',()=>{interacted=true;scrollIntent=true;restoringUntil=0;},{passive:true});
+  const settingsPanel=document.querySelector('#tools > div');
+  function scrollGesture(event){
+    if(event.composedPath().includes(settingsPanel))return;
+    interacted=true;scrollIntent=true;restoringUntil=0;
+  }
+  window.addEventListener('wheel',scrollGesture,{passive:true});
   window.addEventListener('pointerdown',e=>{
     interacted=true;
     // Toolbar clicks (especially manual sync) must not re-save a stale viewport.
     if(e.clientX>=document.documentElement.clientWidth){scrollIntent=true;restoringUntil=0;}
   },{passive:true});
-  window.addEventListener('touchmove',()=>{interacted=true;scrollIntent=true;restoringUntil=0;},{passive:true});
+  window.addEventListener('touchmove',scrollGesture,{passive:true});
   window.addEventListener('keydown',e=>{
     interacted=true;
-    if(!e.target.closest?.('input,textarea,button,select') && ['ArrowDown','ArrowUp','PageDown','PageUp','Home','End',' '].includes(e.key)){
+    if(e.key===' ' && e.target.closest?.('summary'))return;
+    if(!e.target.closest?.('input,textarea,button,select,#tools > div') && ['ArrowDown','ArrowUp','PageDown','PageUp','Home','End',' '].includes(e.key)){
       scrollIntent=true;restoringUntil=0;
     }
   });
@@ -1090,6 +1152,9 @@
   render();
   if(cloud){
     $('cloud-tools').hidden=false;$('shelf-link').href=location.pathname.replace(/(?:books|shared)\/[^/]+\/$/,'');
+    const details=el('a','书籍详情');
+    details.href=$('shelf-link').href+'detail/'+location.pathname.split('/').slice(-3).join('/');
+    $('shelf-link').after(details);
     $('edition-label').textContent=payload.shared?'几何书屋 · 广场分享':'Giometry · 几何书屋';
     if(payload.shared){
       const link=el('a','书屋广场');

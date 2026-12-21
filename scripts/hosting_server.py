@@ -22,14 +22,16 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from hosting_common import MAX_REQUEST, base_url, page_payload, private_write, render, require, share_fields, slug
 import tutor
+import accounts
+from accounts import digest, email_address, password_hash, password_matches
 import hosting_views as views
 from hosting_views import BRAND, TAGLINE, GITHUB
 
 RECORD_LIMIT = 2 * 1024**2
 USER_RECORD_LIMIT = 5 * 1024**2
 PUBLIC_FILES = ('LICENSE', 'SKILL.md', 'agents/openai.yaml', 'assets/tutor.js', 'assets/tutor.css',
-                'assets/room.css', 'assets/room.js', 'assets/room.webp', 'scripts/hosting_views.py',
-                'assets/reader.html', 'assets/reader.css', 'scripts/tutor.py', 'scripts/extract_source.py',
+                'assets/room.css', 'assets/room.js', 'assets/room.webp', 'scripts/hosting_views.py', 'scripts/accounts.py',
+                'assets/reader.html', 'assets/reader.css', 'assets/typography.css', 'scripts/tutor.py', 'scripts/extract_source.py',
                 'scripts/hosting_common.py', 'scripts/publish.py', 'scripts/hosting_server.py',
                 'references/data-contract.md', 'references/narrative.md', 'references/production.md',
                 'references/teaching.md', 'references/hosting.md', 'references/hosting-server.md')
@@ -49,37 +51,22 @@ def skill_archive():
     return result.getvalue()
 
 
-def digest(value):
-    return hashlib.sha256(value.encode()).hexdigest()
+INVITE_DIGITS = {'reader': (1, 2), 'advanced': (3, 4), 'owner': (5,)}
 
 
-def email_address(value):
-    value = value.strip().lower()
-    require(len(value) <= 254 and value.count('@') == 1, '请输入有效的邮箱地址')
-    local, domain = value.split('@')
-    require(0 < len(local) <= 64 and re.fullmatch(r"[a-z0-9!#$%&'*+/=?^_`{|}~.-]+", local)
-            and not local.startswith('.') and not local.endswith('.') and '..' not in local,
-            '请输入有效的邮箱地址')
-    require('.' in domain and all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', part)
-                                 for part in domain.split('.')), '请输入有效的邮箱地址')
-    return value
+def generate_invite_code(role):
+    digits = secrets.choice(INVITE_DIGITS[role])
+    chars = [secrets.choice('23456789') for _ in range(digits)]
+    chars.extend(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ') for _ in range(6 - digits))
+    secrets.SystemRandom().shuffle(chars)
+    return ''.join(chars)
 
 
-def password_hash(password):
-    require(6 <= len(password) <= 128, '密码须为 6–128 位')
-    salt = secrets.token_hex(16)
-    hashed = hashlib.pbkdf2_hmac('sha256', password.encode(), salt.encode(), 600000).hex()
-    return 'pbkdf2$600000$' + salt + '$' + hashed
-
-
-def password_matches(password, stored):
-    if len(password) > 128:
-        return False
-    if stored.startswith('pbkdf2$'):
-        _, rounds, salt, hashed = stored.split('$')
-        actual = hashlib.pbkdf2_hmac('sha256', password.encode(), salt.encode(), int(rounds)).hex()
-        return secrets.compare_digest(actual, hashed)
-    return secrets.compare_digest(digest(password), stored)  # Existing random reading keys.
+def check_invite_code(code):
+    # Existing short and long codes retain their stored role regardless of digit count.
+    require(isinstance(code, str) and (32 <= len(code) <= 200 or
+            (re.fullmatch(r'[A-Z0-9]{6}', code) and not code.isalpha() and not code.isdigit())),
+            '邀请码应为 6 位大写字母和数字的组合')
 
 
 def plaza_schema(c):
@@ -90,20 +77,115 @@ def plaza_schema(c):
     c.execute("""CREATE TABLE IF NOT EXISTS favorites(
         user TEXT, share TEXT, added INTEGER, PRIMARY KEY(user,share))""")
     c.execute('CREATE INDEX IF NOT EXISTS favorite_count ON favorites(share)')
+    accounts.schema(c)
+    if not any(r['name'] == 'updated' for r in c.execute('PRAGMA table_info(books)')):
+        c.execute('ALTER TABLE books ADD COLUMN updated INTEGER')
+    # Older confirmations promised anonymity. Only new shares opt into public attribution.
+    if not any(r['name'] == 'attributed' for r in c.execute('PRAGMA table_info(shares)')):
+        c.execute('ALTER TABLE shares ADD COLUMN attributed INTEGER NOT NULL DEFAULT 0')
+    # Index only card fields. Keep historical HTML, hashes and snapshot identities intact.
+    for table, column in (('books', 'page'), ('shares', 'data')):
+        if not any(r['name'] == 'catalog' for r in c.execute(f'PRAGMA table_info({table})')):
+            c.execute(f'ALTER TABLE {table} ADD COLUMN catalog TEXT')
+            for row in c.execute(f'SELECT rowid,{column} FROM {table}'):
+                try:
+                    data = page_payload(row[column]) if table == 'books' else json.loads(row[column])
+                    card = catalog(data)
+                except (ValueError, TypeError, KeyError, AttributeError):
+                    continue  # An unreadable legacy package must not block other readers.
+                c.execute(f'UPDATE {table} SET catalog=? WHERE rowid=?', (card, row['rowid']))
+
+
+def catalog(data):
+    meta = data['book']['book']
+    tags = meta.get('tags')
+    return json.dumps(dict(author=meta['author'], genre=meta['genre'],
+                           tags=tags if isinstance(tags, list) and all(isinstance(t,str) for t in tags) else [],
+                           original=bool(data.get('source_reader'))), ensure_ascii=False)
+
+
+def card_row(row):
+    result = dict(row)
+    result['info'] = json.loads(row['catalog'] or '{}')
+    result['nickname'] = accounts.public_name(row) if row['attributed'] else '匿名读者'
+    if not row['attributed']:
+        result.update(avatar='', bio='')
+    return result
+
 
 
 SHARE_ACCESS = """WHERE id=? AND
     (visible=1 OR EXISTS(SELECT 1 FROM favorites WHERE share=shares.id AND user=?))"""
 
 
+ROLES = {'reader': '普通会员', 'advanced': '进阶会员', 'owner': '主账号'}
+PUBLISHERS = ('advanced', 'owner')
+
+
+def membership_schema(c):
+    for table in ('users', 'invites'):
+        if not any(r['name'] == 'role' for r in c.execute(f'PRAGMA table_info({table})')):
+            c.execute(f"""ALTER TABLE {table} ADD COLUMN role TEXT NOT NULL DEFAULT 'advanced'
+                          CHECK(role IN ('reader','advanced','owner'))""")
+    if not any(r['name'] == 'verify_only' for r in c.execute('PRAGMA table_info(sessions)')):
+        # Legacy five-minute publishing sessions cannot be distinguished from expiring logins.
+        c.execute('DELETE FROM sessions WHERE expires<=?', (time.time() + 300,))
+        c.execute('ALTER TABLE sessions ADD COLUMN verify_only INTEGER NOT NULL DEFAULT 0')
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS single_owner ON users(role) WHERE role='owner'")
+
+
 def shared_data(c, ident, user):
+    require(c.execute('SELECT 1 FROM users WHERE id=? AND active=1', (user,)).fetchone(), '请先登录')
     row = c.execute("SELECT data FROM shares " + SHARE_ACCESS, (ident, user)).fetchone()
     if not row:
         raise BookNotFound()
     return json.loads(row['data'])
 
 
+def detail_data(c, route, ident, uid):
+    shared = route == 'shared'
+    if shared:
+        row = c.execute("""SELECT owner, data, created, visible, attributed,
+                         (SELECT count(*) FROM favorites WHERE share=shares.id) AS stars,
+                         EXISTS(SELECT 1 FROM favorites WHERE share=shares.id AND user=?) AS saved
+                         FROM shares """ + SHARE_ACCESS, (uid, ident, uid)).fetchone()
+    else:
+        row = c.execute("SELECT user AS owner,page,updated,first_uploaded AS created FROM books WHERE user=? AND slug=?",
+                        (uid, slug(ident))).fetchone()
+    if not row:
+        raise BookNotFound()
+    data = json.loads(row['data']) if shared else page_payload(row['page'])
+    book = data['book']
+    author = c.execute('SELECT id,nickname,avatar FROM users WHERE id=?', (row['owner'],)).fetchone()
+    key = book['book']['id']
+    readers = c.execute("""SELECT count(*) FROM learning_records WHERE book_id=?
+                           AND user LIKE 'shared:%' AND cursor IS NOT NULL""", (key,)).fetchone()[0] if shared else 0
+    record = c.execute('SELECT cursor,session FROM learning_records WHERE user=? AND book_id=?',
+                       ('shared:' + uid if shared else uid, key)).fetchone() if uid else None
+    progress = '开始阅读'
+    if record:
+        revision = tutor.revision(book)
+        reviews = {}
+        if record['cursor'] and json.loads(record['cursor'])['revision'] == revision:
+            progress = '继续阅读'
+        for event in json.loads(record['session'])['events']:
+            if event['revision'] == revision:
+                if event['type'] == 'review':
+                    reviews[event['lesson_id']] = event['value']
+                elif event['type'] == 'position':
+                    progress = '继续阅读'
+        if all(reviews.get(lesson['id']) for lesson in book['lessons']):
+            progress = '重新阅读'
+    attributed = not shared or row['attributed']
+    return dict(attributed=attributed, book=book, original=bool(data.get('source_reader')), progress=progress,
+                nickname=accounts.public_name(author) if attributed else '匿名读者', avatar=author['avatar'] if attributed else '', created=row['created'],
+                updated=None if shared else row['updated'], mine=uid == row['owner'], stars=row['stars'] if shared else 0, readers=readers,
+                saved=shared and row['saved'], visible=not shared or row['visible'])
+
+
 def share_draft(c, user, name, original=False, sha=None):
+    require(c.execute("SELECT 1 FROM users WHERE id=? AND active=1 AND role IN ('advanced','owner')",
+                      (user,)).fetchone(), '没有分享权限')
     row = c.execute('SELECT page,sha FROM books WHERE user=? AND slug=?', (user, name)).fetchone()
     if not row:
         raise BookNotFound()
@@ -137,6 +219,7 @@ class Store:
                 if users and 'email' not in users:
                     c.execute('ALTER TABLE users ADD COLUMN email TEXT')
                 if users:
+                    membership_schema(c)
                     plaza_schema(c)
                     c.execute('CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email)')
                     c.execute('''CREATE TABLE IF NOT EXISTS learning_records(
@@ -170,25 +253,42 @@ class Store:
         finally:
             conn.close()
 
-    def new_user(self, conn, token, reader_key, quota, books):
+    def new_user(self, conn, token, reader_key, quota, books, role='advanced'):
         require(len(token) >= 32 and len(reader_key) >= 32, '凭据强度不足')
         require(conn.execute('SELECT count(*) FROM users').fetchone()[0] < self.config['max_users'], '邀请空间人数已满')
         user = 'u' + secrets.token_hex(12)
-        conn.execute('INSERT INTO users(id,token,reader,quota,books,active) VALUES(?,?,?,?,?,1)', (user, digest(token), digest(reader_key), quota, books))
+        conn.execute('INSERT INTO users(id,token,reader,quota,books,active,role) VALUES(?,?,?,?,?,1,?)',
+                     (user, digest(token), digest(reader_key), quota, books, role))
         return user
+
+    @staticmethod
+    def unused_invite(c, code):
+        check_invite_code(code)
+        invite = c.execute('SELECT * FROM invites WHERE code=?', (digest(code),)).fetchone()
+        require(invite is not None and not invite['revoked'], '邀请码不可用')
+        require(not invite['user'], '邀请码已使用；如已注册，请直接登录')
+        require(invite['expires'] > time.time(), '邀请码已过期')
+        return invite
+
+    def upgrade(self, user, code):
+        with self.db() as c:
+            invite = self.unused_invite(c, code)
+            require(invite['role'] == 'advanced', '请使用进阶会员邀请码')
+            require(c.execute("""UPDATE users SET role='advanced',quota=?,books=?
+                                 WHERE id=? AND active=1 AND role='reader'""",
+                              (invite['quota'], invite['books'], user)).rowcount, '仅普通会员可升级')
+            c.execute('UPDATE invites SET user=? WHERE code=?', (user, invite['code']))
 
     def register(self, email, password, confirmation, code):
         email = email_address(email)
         require(password == confirmation, '两次输入的密码不一致')
-        require(32 <= len(code) <= 200, '邀请码无效')
+        check_invite_code(code)
         hashed = password_hash(password)
         with self.db() as c:
-            invite = c.execute('SELECT * FROM invites WHERE code=?', (digest(code),)).fetchone()
-            require(invite is not None and not invite['revoked'], '邀请码不可用')
-            require(not invite['user'], '邀请码已使用；如已注册，请直接登录')
-            require(invite['expires'] > time.time(), '邀请码已过期')
+            invite = self.unused_invite(c, code)
             require(not c.execute('SELECT 1 FROM users WHERE email=?', (email,)).fetchone(), '该邮箱已注册，请直接登录')
-            user = self.new_user(c, secrets.token_urlsafe(32), secrets.token_urlsafe(32), invite['quota'], invite['books'])
+            user = self.new_user(c, secrets.token_urlsafe(32), secrets.token_urlsafe(32),
+                                 invite['quota'], invite['books'], invite['role'])
             c.execute('UPDATE users SET email=?,reader=? WHERE id=?', (email, hashed, user))
             c.execute('UPDATE invites SET user=? WHERE code=?', (user, digest(code)))
         return user
@@ -197,24 +297,43 @@ class Store:
         with self.db() as c:
             row = c.execute('SELECT * FROM users WHERE id=? AND active=1', (user,)).fetchone()
             require(row and password_matches(password, row['reader']), '密码不正确或账户已停用')
+            require(row['role'] in PUBLISHERS, '普通会员不能上传学习包')
             token = secrets.token_urlsafe(32)
             c.execute('UPDATE users SET token=? WHERE id=?', (digest(token), user))
         return {'kind': 'api', 'base_url': self.config['base_url'], 'token': token,
                 'reader_user': row['email'] or user, 'dev_local': self.config['dev']}
 
-    def invite(self, hours, quota, books):
-        require(0 < hours <= 720 and 0 < quota <= self.config['total_bytes'] and 0 < books <= 1000, '邀请有效期或配额无效')
-        code = secrets.token_urlsafe(32)
+    def invite(self, hours, quota, books, role='advanced'):
+        require(role in ROLES, '无效会员类型')
+        require(0 < hours <= 720, '邀请有效期无效')
+        if role == 'reader':
+            quota, books = 0, 0
+        elif role == 'owner':
+            quota, books = self.config['total_bytes'], 1000
+        else:
+            require(0 < quota <= self.config['total_bytes'] and 0 < books <= 1000, '邀请配额无效')
         with self.db() as c:
-            c.execute('INSERT INTO invites VALUES(?,?,?,?,NULL,0)', (digest(code), time.time() + hours * 3600, quota, books))
-        return code
+            if role == 'owner':
+                require(not c.execute("SELECT 1 FROM users WHERE role='owner'").fetchone(), '主账号已存在')
+                require(not c.execute("""SELECT 1 FROM invites WHERE role='owner' AND user IS NULL
+                                         AND revoked=0 AND expires>?""", (time.time(),)).fetchone(),
+                        '已有有效主账号邀请码，请先撤销旧码')
+            for _ in range(16):
+                code = generate_invite_code(role)
+                if c.execute('''INSERT INTO invites(code,expires,quota,books,role,revoked)
+                                VALUES(?,?,?,?,?,0) ON CONFLICT(code) DO NOTHING''',
+                             (digest(code), time.time() + hours * 3600, quota, books, role)).rowcount:
+                    return code
+            raise ValueError('暂时无法生成唯一邀请码，请重试')
 
     def redeem(self, value):
         code, token, key = value['invite'], value['token'], value['reader_key']
-        require(all(isinstance(s, str) and 32 <= len(s) <= 200 for s in (code, token, key)), '邀请码或凭据无效')
+        check_invite_code(code)
+        require(all(isinstance(s, str) and 32 <= len(s) <= 200 for s in (token, key)), '邀请码或凭据无效')
         with self.db() as c:
             invite = c.execute('SELECT * FROM invites WHERE code=?', (digest(code),)).fetchone()
             require(invite is not None and not invite['revoked'], '邀请码不可用；可改用自己的空间或本地学习包')
+            require(invite['role'] == 'advanced', '此邀请码仅可通过书屋网页注册')
             if invite['user']:
                 row = c.execute('SELECT * FROM users WHERE id=?', (invite['user'],)).fetchone()
                 require(row and row['active'] and row['token'] == digest(token) and row['reader'] == digest(key), '邀请码已使用')
@@ -227,7 +346,7 @@ class Store:
     def token_user(self, token):
         with self.db(readonly=True) as c:
             row = c.execute('SELECT * FROM users WHERE token=? AND active=1', (digest(token),)).fetchone()
-            return dict(row) if row else None
+            return dict(row) if row and row['role'] in PUBLISHERS else None
 
     def share(self, user, name, original, sha):
         with self.db() as c:
@@ -242,21 +361,23 @@ class Store:
             raw = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
             used = c.execute('SELECT coalesce(sum(size),0) FROM books').fetchone()[0]
             require(used + share_bytes(c) + len(raw) <= self.config['total_bytes'], '书屋空间不足，分享未完成。')
-            c.execute('INSERT INTO shares VALUES(?,?,?,?,?,?,?,?,1,?,?)',
+            c.execute('INSERT INTO shares(id,owner,slug,title,author,model,created,original,visible,data,size,catalog,attributed) VALUES(?,?,?,?,?,?,?,?,1,?,?,?,1)',
                       (ident, user, name, meta['title'], meta['author'], meta.get('generated_by'),
-                       time.time_ns(), int(original), raw, len(raw)))
+                       time.time_ns(), int(original), raw, len(raw), catalog(data)))
             return ident
 
     def change_share(self, user, ident, action):
         with self.db() as c:
             if action == 'collect':
+                require(c.execute('SELECT 1 FROM users WHERE id=? AND active=1', (user,)).fetchone(), '账户已停用')
                 if not c.execute('SELECT 1 FROM shares WHERE id=? AND visible=1 AND owner<>?',
                                  (ident, user)).fetchone():
                     raise BookNotFound()
                 c.execute('INSERT OR IGNORE INTO favorites VALUES(?,?,?)', (user, ident, time.time_ns()))
             elif action == 'withdraw':
-                if not c.execute('UPDATE shares SET visible=0 WHERE id=? AND owner=? AND visible=1',
-                                 (ident, user)).rowcount:
+                if not c.execute("""UPDATE shares SET visible=0 WHERE id=? AND visible=1 AND EXISTS(
+                        SELECT 1 FROM users WHERE id=? AND active=1 AND
+                        (role='owner' OR (role='advanced' AND id=shares.owner)))""", (ident, user)).rowcount:
                     raise BookNotFound()
             elif action == 'remove':
                 c.execute('DELETE FROM favorites WHERE user=? AND share=?', (user, ident))
@@ -338,31 +459,31 @@ class Store:
             return {'session': state, 'cursor': cursor, 'cursor_version': version, 'cursor_conflict': conflict,
                     'revision': revision, 'account': user}, etag
 
-    def session_user(self, cookie):
+    def session_user(self, cookie, *, allow_verification=False):
         with self.db(readonly=True) as c:
-            row = c.execute('SELECT users.* FROM users JOIN sessions ON users.id=sessions.user WHERE sessions.key=? AND sessions.expires>? AND users.active=1',
-                            (digest(cookie), time.time())).fetchone()
+            row = c.execute('SELECT users.* FROM users JOIN sessions ON users.id=sessions.user WHERE sessions.key=? AND sessions.expires>? AND users.active=1 AND (sessions.verify_only=0 OR ?)',
+                            (digest(cookie), time.time(), allow_verification)).fetchone()
             return dict(row) if row else None
 
-    def login(self, user, password):
+    def login(self, user, password, device=''):
         user = user.strip().lower()
         with self.db() as c:
             row = c.execute('SELECT * FROM users WHERE (id=? OR email=?) AND active=1', (user, user)).fetchone()
             require(row is not None and password_matches(password, row['reader']), '登录信息不正确')
-            return self.new_session(c, row['id'])
+            return self.new_session(c, row['id'], device=device)
 
-    def new_session(self, conn, user, seconds=604800):
+    def new_session(self, conn, user, seconds=604800, *, verify_only=False, device=''):
         conn.execute('DELETE FROM sessions WHERE expires<?', (time.time(),))
         require(conn.execute('SELECT count(*) FROM sessions WHERE user=?', (user,)).fetchone()[0] < 50, '登录设备过多')
         token = secrets.token_urlsafe(32)
-        conn.execute('INSERT INTO sessions VALUES(?,?,?)', (digest(token), user, time.time() + seconds))
+        conn.execute('INSERT INTO sessions(key,user,expires,verify_only,device) VALUES(?,?,?,?,?)', (digest(token), user, time.time() + seconds, verify_only, device))
         return token
 
     def publishing_session(self, token):
         with self.db() as c:
-            row = c.execute('SELECT id FROM users WHERE token=? AND active=1', (digest(token),)).fetchone()
-            require(row is not None, '发布凭据无效或已撤销')
-            return self.new_session(c, row['id'], seconds=300)
+            row = c.execute('SELECT id,role FROM users WHERE token=? AND active=1', (digest(token),)).fetchone()
+            require(row and row['role'] in PUBLISHERS, '发布凭据无效或已撤销')
+            return self.new_session(c, row['id'], seconds=300, verify_only=True)
 
     def publish(self, user, name, value):
         name = slug(name)
@@ -372,6 +493,8 @@ class Store:
         with self.db() as c:
             owner = c.execute('SELECT * FROM users WHERE id=? AND active=1', (user['id'],)).fetchone()
             require(owner is not None, '账户已停用')
+            require(owner['role'] in PUBLISHERS, '普通会员不能上传学习包')
+            require(owner['token'] == user.get('token'), '发布凭据已变更，请重新连接')
             old = c.execute('SELECT book_id,size FROM books WHERE user=? AND slug=?', (user['id'], name)).fetchone()
             require(not old or old['book_id'] == meta['id'], '此路径已属于另一本书，请更换路径')
             used, count = c.execute('SELECT coalesce(sum(size),0),count(*) FROM books WHERE user=?', (user['id'],)).fetchone()
@@ -396,13 +519,14 @@ class Store:
             for row in victims:
                 c.execute('DELETE FROM books WHERE user=? AND slug=?', (user['id'], row['slug']))
             if old:
-                c.execute('UPDATE books SET title=?,page=?,size=?,sha=? WHERE user=? AND slug=?',
-                          (meta['title'], page, len(page), sha, user['id'], name))
+                c.execute('UPDATE books SET title=?,page=?,size=?,sha=?,updated=? WHERE user=? AND slug=?',
+                          (meta['title'], page, len(page), sha, time.time_ns(), user['id'], name))
             else:
                 latest = c.execute('SELECT coalesce(max(first_uploaded),0) FROM books').fetchone()[0]
                 first_uploaded = max(time.time_ns(), latest + 1)
                 c.execute('INSERT INTO books(user,slug,book_id,title,page,size,sha,first_uploaded) VALUES(?,?,?,?,?,?,?,?)',
                           (user['id'], name, meta['id'], meta['title'], page, len(page), sha, first_uploaded))
+            c.execute('UPDATE books SET catalog=? WHERE user=? AND slug=?', (catalog(value), user['id'], name))
         return {'url': self.config['base_url'] + 'books/' + name + '/', 'sha256': sha,
                 'bytes': len(page), 'evicted': victims}
 
@@ -436,6 +560,7 @@ def initialize(directory, url, max_users=20, total_mb=500, daily_mb=256, user_da
         CREATE TABLE traffic(day TEXT, user TEXT, bytes INTEGER, PRIMARY KEY(day,user));
         CREATE TABLE learning_records(user TEXT, book_id TEXT, session TEXT, cursor TEXT, cursor_version INTEGER, size INTEGER, sync_token TEXT, PRIMARY KEY(user,book_id));
         ''')
+        membership_schema(c)
         plaza_schema(c)
     store.database.chmod(0o600)
     return store
@@ -445,7 +570,7 @@ def handler(store):
     prefix = urlsplit(store.config['base_url']).path.rstrip('/')
     origin = urlsplit(store.config['base_url'])
     expected_origin = origin.scheme + '://' + origin.netloc
-    attempts, lock = deque(), threading.Lock()
+    attempts, owner_attempts, lock = deque(), deque(), threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = 'Giometry/1'
@@ -498,29 +623,41 @@ def handler(store):
             require(len(raw) == n, '上传不完整')
             return raw
 
-        def throttle(self):
+        def throttle(self, *, owner_code=False):
+            history, seconds, limit = (owner_attempts, 600, 5) if owner_code else (attempts, 60, 30)
             with lock:
                 now = time.monotonic()
-                while attempts and attempts[0] < now - 60:
-                    attempts.popleft()
-                require(len(attempts) < 30, '尝试过于频繁，请一分钟后重试')
-                attempts.append(now)
+                while history and history[0] <= now - seconds:
+                    history.popleft()
+                require(len(history) < limit, f'尝试过于频繁，请 {seconds // 60} 分钟后重试')
+                history.append(now)
+
+        def limit_owner_code(self, code):
+            if isinstance(code, str) and len(code) == 6 and sum(ch.isdigit() for ch in code) == 5:
+                self.throttle(owner_code=True)
 
         def api_user(self):
             auth = self.headers.get('Authorization', '')
             return store.token_user(auth[7:]) if auth.startswith('Bearer ') else None
 
-        def reader(self):
+        def reader(self, *, allow_verification=False):
             cookie = SimpleCookie()
             try:
                 cookie.load(self.headers.get('Cookie', ''))
             except Exception:
                 return None
             token = cookie.get('dbt_session')
-            return store.session_user(token.value) if token else None
+            return store.session_user(token.value, allow_verification=allow_verification) if token else None
 
         def room(self, body, status=200, user='*'):
             self.send(status, body, 'text/html', user=user, room=True)
+
+        def account(self, path, user, values=None):
+            if path == '/account' and not user:
+                return self.send(303, '', extra={'Location': prefix + '/login'})
+            cookie = SimpleCookie(self.headers.get('Cookie', '')).get('dbt_session')
+            status, body, headers = accounts.handle(store, prefix, user, path, values, cookie.value if cookie else '')
+            return self.send(status, body, 'text/html', extra=headers, room=True, user=user['id'] if user else '*')
 
         def records_user(self):
             user=self.reader()
@@ -547,76 +684,111 @@ def handler(store):
                 if p == views.ART_PATH:
                     return self.send(200, views.ART, 'image/webp')
                 if p == '/skill':
-                    return self.room(views.guide(prefix, bool(self.reader())))
+                    user = self.reader()
+                    return self.room(views.guide(prefix, bool(user), user and user['role']))
                 if p == '/v1/status':
                     user = self.api_user()
                     if not user:
                         return self.send(401, {'error': '发布凭据无效或已撤销'})
                     with store.db(readonly=True) as c:
                         used, count = c.execute('SELECT coalesce(sum(size),0),count(*) FROM books WHERE user=?', (user['id'],)).fetchone()
-                    return self.send(200, {'user_id': user['id'], 'bytes_used': used, 'bytes_limit': user['quota'], 'books': count,
+                    return self.send(200, {'user_id': user['id'], 'role': user['role'], 'bytes_used': used, 'bytes_limit': user['quota'], 'books': count,
                                            'book_limit': user['books'], 'storage_policy': store.storage_policy()})
-                back = re.fullmatch(r'/login/([0-9a-f]{32})', p)
+                back = re.fullmatch(r'/login/([0-9a-f]{32}(?:/read)?)', p)
                 if back:
                     return self.room(views.entry(prefix, 'login', return_book=back[1]))
                 if p in ('/login', '/register'):
                     return self.room(views.entry(prefix, p[1:]))
-                user = self.reader()
+                # A publishing profile may verify a private book, never act as a signed-in member.
+                user = self.reader(allow_verification=bool(re.fullmatch(r'/books/[a-z0-9-]+/', p)))
                 uid = user['id'] if user else None
-                if p == '/plaza':
+                if p in ('/account', '/forgot'):
+                    return self.account(p, user)
+                by = re.fullmatch(r'/by/([0-9a-f]{32})', p)
+                if p == '/plaza' or by or (p == '/mine' and uid):
                     with store.db(readonly=True) as c:
-                        rows = c.execute("""SELECT s.id AS slug,title,author,model,original,
-                            created AS first_uploaded,NULL AS cursor,owner=? AS mine,
+                        owner = uid if p == '/mine' else None
+                        if by:
+                            source = c.execute('SELECT owner FROM shares WHERE id=? AND visible=1 AND attributed=1', (by[1],)).fetchone()
+                            if not source:
+                                raise BookNotFound()
+                            owner = source['owner']
+                        rows = c.execute("""SELECT s.id AS slug,title,author,model,original,s.catalog,s.attributed,
+                            u.id,u.nickname,u.avatar,u.bio,created AS first_uploaded,NULL AS cursor,owner=? AS mine,
                             count(f.user) AS stars,coalesce(max(f.user=?),0) AS saved
-                            FROM shares s LEFT JOIN favorites f ON f.share=s.id
-                            WHERE visible=1 GROUP BY s.id ORDER BY created DESC""",(uid,uid)).fetchall()
-                    return self.room(views.plaza(prefix, rows, uid), user=uid or '*')
+                            FROM shares s JOIN users u ON u.id=s.owner LEFT JOIN favorites f ON f.share=s.id
+                            WHERE visible=1 AND (? IS NULL OR owner=?) AND (?=0 OR attributed=1) GROUP BY s.id ORDER BY created DESC""",
+                            (uid,uid,owner,owner,int(bool(by)))).fetchall()
+                    heading = '我的分享' if p == '/mine' else '公开书架' if by else '书屋广场'
+                    return self.room(views.plaza(prefix, [card_row(r) for r in rows], uid, user and user['role'], heading), user=uid or '*')
+                detail = re.fullmatch(r'/detail/(shared|books)/([a-z0-9-]+)/', p)
+                if detail and (uid or detail[1] == 'shared'):
+                    with store.db(readonly=True) as c:
+                        info = detail_data(c, detail[1], detail[2], uid)
+                    return self.room(views.detail(prefix, detail[1], detail[2], user, **info), user=uid or '*')
                 shared = re.fullmatch(r'/shared/([0-9a-f]{32})/', p)
+                if not user:
+                    target = '/login/' + shared[1] if shared else '/login'
+                    return self.send(303, '', extra={'Location': prefix + target})
                 if shared:
                     with store.db(readonly=True) as c:
                         data = shared_data(c, shared[1], uid)
                         can_collect = bool(uid and c.execute('''SELECT 1 FROM shares WHERE id=? AND visible=1
                             AND owner<>? AND NOT EXISTS(SELECT 1 FROM favorites WHERE user=? AND share=shares.id)''',
                             (shared[1], uid, uid)).fetchone())
-                    page = render(data, uid, cloud_sync=bool(uid), shared=True, can_collect=can_collect,
+                    page = render(data, uid, cloud_sync=True, shared=True, can_collect=can_collect,
                                   stored_snapshot=True)
-                    return self.send(200, page, 'text/html', user=uid or '*')
-                if not user:
-                    return self.send(303, '', extra={'Location': prefix + '/login'})
+                    return self.send(200, page, 'text/html', user=uid)
+                if p == '/upgrade':
+                    if user['role'] != 'reader':
+                        return self.send(303, '', extra={'Location': prefix + '/'})
+                    return self.room(views.entry(prefix, 'upgrade', account=user), user=uid)
                 draft = re.fullmatch(r'/share/([a-z0-9-]+)(/preview|/original)?', p)
+                if (draft or p == '/connect') and user['role'] not in PUBLISHERS:
+                    return self.room(views.notice(prefix, '普通会员可回书架升级后再上传或分享。'), status=403, user=uid)
                 if draft:
                     with store.db(readonly=True) as c:
                         data, sha, attached = share_draft(c, uid, draft[1], draft[2]=='/original')
                     if draft[2]:
                         return self.send(200, render(data, None, shared=True), 'text/html', user=uid)
-                    return self.room(views.confirm_share(prefix, draft[1], data['book']['book'], sha, attached), user=uid)
+                    return self.room(views.confirm_share(prefix, draft[1], data['book']['book'], sha, attached, accounts.public_name(user)), user=uid)
                 if p == '/connect':
                     return self.room(views.entry(prefix, 'connect'), user=uid)
                 if p == '/':
                     with store.db(readonly=True) as c:
                         rows = c.execute("""SELECT b.slug,b.title,b.size,b.first_uploaded,r.cursor,
-                                            0 AS saved,s.id AS live,1 AS visible
-                                            FROM books b LEFT JOIN learning_records r
+                                            0 AS saved,s.id AS live,1 AS visible,b.catalog,1 AS attributed,u.id,u.nickname,u.avatar
+                                            FROM books b JOIN users u ON u.id=b.user LEFT JOIN learning_records r
                                             ON b.user=r.user AND b.book_id=r.book_id
                                             LEFT JOIN shares s ON s.owner=b.user AND s.slug=b.slug AND s.visible=1
                                             WHERE b.user=?
                                             UNION ALL
-                                            SELECT s.id,s.title,0,f.added,r.cursor,1,NULL,s.visible
-                                            FROM favorites f JOIN shares s ON s.id=f.share
+                                            SELECT s.id,s.title,0,f.added,r.cursor,1,NULL,s.visible,s.catalog,s.attributed,u.id,u.nickname,u.avatar
+                                            FROM favorites f JOIN shares s ON s.id=f.share JOIN users u ON u.id=s.owner
                                             LEFT JOIN learning_records r ON r.user='shared:'||f.user
                                             AND r.book_id='shared-'||s.id WHERE f.user=?
                                             ORDER BY first_uploaded DESC,title""",(uid,uid)).fetchall()
                         detached = c.execute("""SELECT id,title FROM shares s WHERE owner=? AND visible=1
                             AND NOT EXISTS(SELECT 1 FROM books WHERE user=s.owner AND slug=s.slug)""",
                             (uid,)).fetchall()
-                    return self.room(views.shelf(prefix, user, rows, store.storage_policy() == 'oldest', detached),
+                    return self.room(views.shelf(prefix, user, [card_row(r) for r in rows], store.storage_policy() == 'oldest', detached),
                                      user=uid)
                 if p.startswith('/books/') and p.endswith('/'):
                     name = slug(p[7:-1])
                     with store.db(readonly=True) as c:
                         row = c.execute('SELECT page FROM books WHERE user=? AND slug=?', (user['id'], name)).fetchone()
                     if row:
-                        return self.send(200, bytes(row['page']), 'text/html', user=user['id'])
+                        page = bytes(row['page'])
+                        if (b'giometry-direct-read' not in page or b'id="typography"' not in page) and self.reader():
+                            try:
+                                data = page_payload(page)
+                                page = render({'book': data['book'], 'source_reader': data.get('source_reader')},
+                                              uid, cloud_sync=True, stored_snapshot=True)
+                            except (ValueError, KeyError, TypeError):
+                                # Earlier installations accepted other optional fields and quotation spans.
+                                # Serve the unchanged, server-generated page when it cannot be upgraded.
+                                pass
+                        return self.send(200, page, 'text/html', user=user['id'])
                     return self.room(views.entry(prefix, 'missing'), status=404, user=user['id'])
                 self.send(404, {'error': '书目不存在'})
             except BookNotFound:
@@ -639,6 +811,10 @@ def handler(store):
                     require(self.headers.get('Origin')==expected_origin, '请从本站网页同步')
                     user=self.records_user()
                     return self.send(200,store.sync_records(user['id'],record_route[2],json.loads(self.body(RECORD_LIMIT)),shared=record_route[1]=='shared'),user=user['id'])
+                if p in ('/account', '/forgot'):
+                    require(self.headers.get('Origin') == expected_origin, '请从本站网页提交')
+                    self.throttle()
+                    return self.account(p, self.reader(), parse_qs(self.body(8192).decode(), keep_blank_values=True, max_num_fields=10))
                 change = re.fullmatch(r'/(share|withdraw|collect|remove)/([a-z0-9-]+)', p)
                 if change:
                     require(self.headers.get('Origin') == expected_origin, '请从本站网页提交')
@@ -647,22 +823,34 @@ def handler(store):
                         return self.send(303, '', extra={'Location': prefix + '/login'})
                     action, ident = change.groups()
                     if action == 'share':
+                        if user['role'] not in PUBLISHERS:
+                            return self.room(views.notice(prefix, '普通会员不能分享学习包。'), status=403, user=user['id'])
                         fields = parse_qs(self.body(1024).decode(), max_num_fields=3)
-                        require(fields.get('confirm') == ['yes'], '请先确认分享范围。')
+                        require(fields.get('confirm') == ['attributed'], '请从书架重新预览，并确认署名分享范围。')
                         store.share(user['id'], slug(ident), fields.get('original') == ['yes'], fields['sha'][0])
                     else:
                         store.change_share(user['id'], ident, action)
                     target = '/plaza' if action == 'share' else '/'
                     return self.send(303, '', extra={'Location': prefix + target})
-                if p in ('/register', '/connect'):
+                if p in ('/register', '/connect', '/upgrade'):
                     require(self.headers.get('Origin') == expected_origin, '请从本站网页提交')
                     self.throttle()
                     values = parse_qs(self.body().decode(), max_num_fields=4)
                     if p == '/register':
-                        store.register(values['email'][0], values['password'][0], values['confirmation'][0], values['invite'][0].strip())
+                        code = values['invite'][0].strip()
+                        self.limit_owner_code(code)
+                        store.register(values['email'][0], values['password'][0], values['confirmation'][0], code)
                         return self.room(views.entry(prefix, 'success'))
                     user = self.reader()
                     require(user is not None, '请先登录')
+                    if p == '/upgrade':
+                        require(values.get('account') == [user['id']], '当前登录账号已变化，请核对后重新提交')
+                        code = values['invite'][0].strip()
+                        self.limit_owner_code(code)
+                        store.upgrade(user['id'], code)
+                        return self.send(303, '', extra={'Location': prefix + '/'})
+                    if user['role'] not in PUBLISHERS:
+                        return self.room(views.notice(prefix, '普通会员不能上传学习包。'), status=403, user=user['id'])
                     profile = store.connection_profile(user['id'], values['password'][0])
                     return self.send(200, profile, extra={'Content-Disposition': 'attachment; filename="giometry-profile.json"'}, user=user['id'])
                 if p in ('/login', '/logout'):
@@ -675,13 +863,15 @@ def handler(store):
                     self.throttle()
                     values = parse_qs(self.body().decode(), max_num_fields=4)
                     back = values.get('return_book', [''])[0]
-                    target = '/shared/' + back + '/' if re.fullmatch('[0-9a-f]{32}', back) else '/'
-                    token = store.login(values['user'][0], values['password'][0])
+                    match = re.fullmatch(r'([0-9a-f]{32})(/read)?', back)
+                    target = '/shared/' + match[1] + '/' + ('#read' if match[2] else '') if match else '/'
+                    token = store.login(values['user'][0], values['password'][0], accounts.device_label(self.headers.get('User-Agent', '')))
                     secure = '' if store.config['dev'] else '; Secure'
                     return self.send(303, '', extra={'Location': prefix + target, 'Set-Cookie': f'dbt_session={token}; Path={prefix or "/"}; Max-Age=604800; HttpOnly; SameSite=Strict{secure}'})
                 if p == '/v1/redeem':
                     self.throttle()
                     value = json.loads(self.body())
+                    self.limit_owner_code(value['invite'])
                     user = store.redeem(value)
                     return self.send(200, {'user_id': user})
                 if p == '/v1/reading-session':
@@ -703,15 +893,16 @@ def handler(store):
                 self.send(404, {'error':'书目不存在'})
             except (ValueError, KeyError, TypeError, IndexError, RecursionError) as e:
                 message = str(e) if isinstance(e, ValueError) and not isinstance(e, json.JSONDecodeError) else '请求数据无效'
-                if urlsplit(self.path).path.startswith(prefix + '/share/'):
+                if urlsplit(self.path).path in (prefix + '/account', prefix + '/forgot') or urlsplit(self.path).path.startswith(prefix + '/share/'):
                     return self.room(views.notice(prefix, message), status=400)
-                if urlsplit(self.path).path in (prefix + '/login', prefix + '/logout', prefix + '/register', prefix + '/connect'):
+                if urlsplit(self.path).path in (prefix + '/login', prefix + '/logout', prefix + '/register', prefix + '/connect', prefix + '/upgrade'):
                     route = urlsplit(self.path).path[len(prefix)+1:]
-                    if route == 'logout' or (route == 'connect' and not self.reader()):
+                    account = self.reader() if route in ('connect', 'upgrade') else None
+                    if route == 'logout' or (route in ('connect', 'upgrade') and not account):
                         route = 'login'
                     if message in ('来源不匹配', '请从本站网页提交'):
                         message += '。请在系统浏览器中重新打开书屋。'
-                    self.room(views.entry(prefix, route, message, back), status=400)
+                    self.room(views.entry(prefix, route, message, back, account=account), status=400)
                 else:
                     self.send(400, {'error': message})
             except sqlite3.IntegrityError:
@@ -754,12 +945,14 @@ def main():
     for name, default in [('max-users', 20), ('total-mb', 500), ('daily-mb', 256), ('user-daily-mb', 64)]:
         init.add_argument('--' + name, type=int, default=default)
     for command in ('invite', 'owner'):
-        q = sub.add_parser(command)
+        help_text = '按会员类型生成邀请码' if command == 'invite' else '兼容命令，仅创建进阶发布配置。主账号请用 invite --role owner'
+        q = sub.add_parser(command, help=help_text, description=help_text)
         q.add_argument('--out', required=True)
         q.add_argument('--quota-mb', type=int, default=50)
         q.add_argument('--books', type=int, default=25)
         if command == 'invite':
             q.add_argument('--hours', type=int, default=72)
+            q.add_argument('--role', required=True, choices=ROLES, help='reader 普通会员，advanced 进阶会员，owner 唯一主账号')
     q = sub.add_parser('revoke'); q.add_argument('--user', required=True)
     q = sub.add_parser('revoke-invite'); q.add_argument('--file', required=True)
     q = sub.add_parser('serve'); q.add_argument('--port', type=int, default=8791)
@@ -771,9 +964,17 @@ def main():
             store = Store(args.data)
             if args.command in ('invite', 'owner'):
                 require(not Path(args.out).exists(), '输出文件已存在')
-                require(0 < args.quota_mb * 1024**2 <= store.config['total_bytes'] and 0 < args.books <= 1000, '配额无效')
+                if args.command == 'owner':
+                    require(0 < args.quota_mb * 1024**2 <= store.config['total_bytes'] and 0 < args.books <= 1000, '配额无效')
             if args.command == 'invite':
-                private_write(args.out, {'base_url': store.config['base_url'], 'invite': store.invite(args.hours, args.quota_mb * 1024**2, args.books)})
+                code = store.invite(args.hours, args.quota_mb * 1024**2, args.books, args.role)
+                try:
+                    private_write(args.out, {'base_url': store.config['base_url'], 'role': args.role,
+                                             'role_label': ROLES[args.role], 'invite': code})
+                except OSError:
+                    with store.db() as c:
+                        c.execute('UPDATE invites SET revoked=1 WHERE code=?', (digest(code),))
+                    raise
             elif args.command == 'owner':
                 token, key = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
                 with store.db() as c:
@@ -787,7 +988,7 @@ def main():
                     c.execute('UPDATE shares SET visible=0 WHERE owner=?', (args.user,))
                     c.execute('DELETE FROM shares WHERE visible=0 AND NOT EXISTS(SELECT 1 FROM favorites WHERE share=shares.id)')
             elif args.command == 'revoke-invite':
-                code = json.loads(Path(args.file).read_text())['invite']
+                code = json.loads(Path(args.file).read_text(encoding='utf-8'))['invite']
                 with store.db() as c:
                     require(c.execute('UPDATE invites SET revoked=1 WHERE code=?', (digest(code),)).rowcount == 1, '邀请码不存在')
             elif args.command == 'serve':

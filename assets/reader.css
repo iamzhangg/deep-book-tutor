@@ -1,15 +1,19 @@
 /* The page and the setting previews share the same colour tokens. */
 :root {
-  --font-display: "PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
-  --font-body: "Songti SC","Noto Serif CJK SC","Noto Serif SC","Microsoft YaHei",serif;
-  --font-title: "Songti SC","STSong","Noto Serif CJK SC","Noto Serif SC","SimSun",serif;
-  --font-number: Georgia,"Times New Roman",serif;
+  --font-body: var(--font-serif);
+  --reading-size: 18px;
+  --reading-leading: 1.9;
   --bar: 66px;
   --bars: var(--bar);
   --page-width: min(92%, 1180px);
   --measure: 720px;
   color-scheme: light;
 }
+
+html[data-reading-font="sans"] { --font-body: var(--font-sans); }
+html[data-reading-font="system"] { --font-body: var(--font-system); }
+html[data-reading-spacing="compact"] { --reading-leading: 1.6; }
+html[data-reading-spacing="loose"] { --reading-leading: 2.2; }
 
 /* Keep explicit warm-paper preferences compatible with earlier books. */
 :root, [data-palette="midnight"] {

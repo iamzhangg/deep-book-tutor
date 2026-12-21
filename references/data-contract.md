@@ -9,6 +9,9 @@
 | 对象 | 必需字段与约束 |
 | --- | --- |
 | book.generated_by | 可选。仅当制作环境明确提供本次实际生成模型时，填 1–80 个字符的单行名称。无法确认则省略，不从文风、上传端或当前默认模型推断。 |
+| book 下可选书目 | `subtitle` 副标题、`original_title` 原书名、`translator` 译者、`publisher` 出版社均为 1–240 字单行文本。 |
+| book 下可选出版信息 | `publication_year` 本版出版年及 `original_year` 原著首次出版年为四位字符串。`isbn` 为本版 ISBN-10 或 ISBN-13 字符串，含校验位，可保留空格或连字符。 |
+| book 下可选选书信息 | `author_bio` 作者介绍、`audience` 适读人群分别为 1–1200 字、1–400 字单行文本。`tags` 为至多 8 个不重复的单行主题词组成的数组，每项 1–24 字，去首尾空格。 |
 | book | `id, title, author, edition, genre, core_question, scope_note` 非空文本；`scope` 为 full/excerpt/overview；`source_sha256` 精确取 source.json.sha256；新包 `reading_order: original`，用户明确要求重排才用 thematic；旧包缺此字段仍可读取 |
 | sources[] | `id, locator` 精确复制 source.json.units 中使用到的 ID 与定位。不能自拟页码；不必收录未引用的空白单元 |
 | chapters[] | `id, title, role, source_ids[], coverage, coverage_note`；coverage 为 covered/partial/not_covered/reviewed。full 范围正文全部 covered 且有教学主题；无需独立教学的辅助内容可 reviewed，见下文 |

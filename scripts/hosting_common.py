@@ -13,7 +13,9 @@ MAX_PAGE = 16 * 1024 * 1024
 # may cross the public sharing boundary, including inside nested objects.
 SHARE_FIELDS = {
     'root': 'schema_version book sources chapters goals lessons orientation',
-    'book': 'id title author edition genre generated_by core_question scope scope_note source_sha256 reading_order introduction reading_notice',
+    'book': ('id title author edition genre generated_by core_question scope scope_note source_sha256 '
+             'reading_order introduction reading_notice subtitle original_title translator publisher '
+             'publication_year original_year isbn author_bio audience tags'),
     'introduction': 'text references',
     'references': 'title url',
     'sources': 'id locator',

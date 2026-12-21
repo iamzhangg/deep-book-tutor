@@ -26,8 +26,8 @@
 }
 .tools>div>label { display:flex; align-items:center; min-height:44px }
 .tools button,.file-label { display:block; padding:10px 0; width:100%; text-align:left; font-size:14px }
-#theme { border:0; padding:0; min-width:0; margin:0 0 16px }
-#theme legend { font-size:14px; font-weight:600; padding:0; margin-bottom:10px }
+#theme,#typography { border:0; padding:0; min-width:0; margin:0 0 16px }
+#theme legend,#typography legend { font-size:14px; font-weight:600; padding:0; margin-bottom:10px }
 .palettes { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px }
 .palettes label { position:relative; display:grid; justify-items:center; gap:7px; cursor:pointer; color:var(--ink) }
 .palettes input { position:absolute; inset:0; margin:0; width:100%; height:100%; opacity:0; cursor:pointer }
@@ -36,6 +36,35 @@
 .palettes input:checked+span::after { content:"✓"; position:absolute; top:4px; right:5px; font:700 13px var(--font-display) }
 .palettes input:focus-visible+span { outline:2px solid currentColor; outline-offset:3px }
 .palettes label:hover span { border-color:var(--red) }
+#typography {
+  position:relative; border-block:1px solid var(--line); padding:52px 0 16px;
+  margin-bottom:6px; font:14px/1.5 var(--font-display); color:var(--ink)
+}
+#typography legend { position:absolute; top:16px; left:0 }
+#type-reset { position:absolute; right:0; top:4px; width:auto; font-size:13px; color:var(--blue) }
+.type-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px }
+.type-options label { position:relative; min-width:0 }
+.type-options input { position:absolute; inset:0; margin:0; width:100%; height:100%; opacity:0; cursor:pointer }
+.type-options span {
+  display:grid; place-items:center; min-height:44px; border:1px solid var(--line); border-radius:4px;
+  background:var(--surface); color:var(--ink)
+}
+.type-options [value=serif]+span { font:17px var(--font-serif) }
+.type-options [value=sans]+span { font:16px var(--font-sans) }
+.type-options [value=system]+span { font-family:var(--font-system) }
+.type-options input:checked+span { background:var(--red); border-color:var(--red); color:var(--button-text) }
+.type-options input:focus-visible+span { outline:2px solid var(--gold); outline-offset:2px }
+.size-label,.size-track { display:flex; align-items:center; justify-content:space-between; gap:12px }
+.size-label,.spacing-label { font-weight:600; margin:16px 0 0 }
+.spacing-label { margin:4px 0 8px }
+#size-value { font-weight:400; font-variant-numeric:tabular-nums; color:var(--blue) }
+.size-track { color:var(--muted); font-size:13px }
+.size-track span:last-child { font-size:18px }
+#reading-size { flex:1; width:0; padding:0; border:0; margin:0; background:none; accent-color:var(--red); cursor:pointer; touch-action:pan-y }
+.type-preview {
+  margin-top:14px; padding:6px; text-align:center; background:var(--surface); border-radius:4px;
+  font:var(--reading-size)/var(--reading-leading) var(--font-body)
+}
 .transfer { border-top:1px solid var(--line); margin-top:10px; padding-top:10px }
 .file-label input { display:block; width:100%; font-size:13px; border:0; padding:8px 0 4px; background:none }
 .transfer small { display:block }
@@ -91,7 +120,7 @@ body:has(#cloud-tools:not([hidden])) { --bars:calc(var(--bar) + 52px) }
 }
 #start { min-height:48px; display:inline-flex; align-items:center; gap:22px; padding-inline:22px }
 :is(#start,#save-annotation,#annotate-selection,.advance button:last-child,.note-area button):hover { background:var(--blue) }
-#book-introduction { font-size:16px; line-height:1.85; color:var(--ink) }
+#book-introduction { font-size:var(--reading-size); line-height:var(--reading-leading); color:var(--ink) }
 #intro-title { display:flex; gap:16px; align-items:center; margin:0 0 16px; font-size:18px; color:var(--red); letter-spacing:.07em }
 #intro-title::after { content:""; height:1px; background:var(--line); flex:1 }
 #book-introduction p { margin:0 0 12px }
@@ -135,12 +164,12 @@ footer details { border:0 }
 /* Reading spread. Annotation anchors are tied to the original paragraph order. */
 .reading-surface {
   min-width:0; min-height:calc(100dvh - var(--bars)); padding:36px 0 80px;
-  font-size:18px; line-height:1.92; line-break:strict; outline-offset:4px
+  font-size:var(--reading-size); line-height:var(--reading-leading); line-break:strict; outline-offset:4px
 }
 #content:focus { outline:none }
 .kicker { padding-top:16px }
 .kicker+h2 { margin:10px 0 12px; color:var(--red); font-size:38px }
-.intro { color:var(--blue); font-size:18px; line-height:1.8; margin-bottom:12px }
+.intro { color:var(--blue); margin-bottom:12px }
 .intro+.muted,.book-position { display:inline; margin-right:18px; font:13px/1.8 var(--font-display); color:var(--muted) }
 .tag { display:block; margin:0 0 12px; color:var(--blue) }
 section>h3:has(+.tag) { display:inline; margin:0 16px 0 0 }
@@ -149,7 +178,7 @@ h3+.tag+*,.example-box .tag+h3 { margin-top:12px }
 .reading-surface>section { margin-top:32px }
 .chapter-guide { padding:20px 0 12px; border-block:1px solid var(--line) }
 .chapter-guide h3 { font-size:21px }
-.chapter-guide>p { margin:10px 0; font-size:17px }
+.chapter-guide>p { margin:10px 0 }
 .chapter-flow,.visual-flow { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(183px,100%),1fr)); gap:18px; margin:20px 0 10px; padding:0 }
 .chapter-flow { list-style:none; counter-reset:step }
 .chapter-flow li { min-width:0; counter-increment:step }
@@ -167,7 +196,7 @@ h3+.tag+*,.example-box .tag+h3 { margin-top:12px }
 .attributed-paragraph { margin:18px 0 }
 .book-quote,.annotation-quote,.takeaway { margin:22px 0; padding:12px 20px; border-left:2px solid var(--gold); background:var(--surface); white-space:pre-wrap }
 .book-quote p:last-child { margin:0 }
-.takeaway { color:var(--red); font:600 20px/1.85 var(--font-title); padding-block:20px }
+.takeaway { color:var(--red); font:600 1.1em/var(--reading-leading) var(--font-body); padding-block:20px }
 .check-box { background:var(--surface); padding:24px 28px }
 .check-box h3,.package-recap h3 { margin:0 0 14px }
 .check-box details:first-of-type { margin-top:16px }
@@ -184,7 +213,7 @@ h3+.tag+*,.example-box .tag+h3 { margin-top:12px }
 .map-card .lesson-actions { margin:4px 0 0 }
 .map-card button,.record-card button { padding-inline:0; font-size:15px }
 .map-card p { margin:8px 0; font-size:16px }
-.record-card p { white-space:pre-wrap; font-size:17px }
+.record-card p { white-space:pre-wrap }
 .record-card h3 { font-size:21px; margin:0 }
 .record-card small { display:block; margin:5px 0 12px }
 .empty { padding:38px 0; border-block:1px solid var(--line); color:var(--muted); font-size:16px; text-align:center }
@@ -196,7 +225,7 @@ h3+.tag+*,.example-box .tag+h3 { margin-top:12px }
 .original-toc button { display:flex; align-items:center; justify-content:space-between; gap:16px; text-align:left; width:100%; padding-inline:0; font:600 20px/1.7 var(--font-title) }
 .original-toc button::after { content:'→'; color:var(--gold); font-weight:400 }
 .original-text { margin-top:24px }
-.original-text p { white-space:pre-wrap; font-size:19px; line-height:2; margin-bottom:1.4em }
+.original-text p { white-space:pre-wrap; margin-bottom:1.4em }
 [data-view=original] #content>button:first-child { font-size:14px; padding-left:0 }
 [data-view=original] #content>button+h2 { text-align:center; margin:12px 0 34px }
 [data-view=original] #content>button+h2::after { content:""; display:block; margin:20px auto 0; width:42px; border-top:1px solid var(--gold) }
@@ -205,6 +234,7 @@ h3+.tag+*,.example-box .tag+h3 { margin-top:12px }
 dialog { color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:6px; width:min(640px,94vw); max-height:90vh; padding:26px; box-shadow:var(--shadow); overflow:auto; overflow-wrap:anywhere }
 dialog::backdrop { background:#0b192d80 }
 dialog p { font-size:16px }
+#source-body p:not(.muted),#annotation-excerpt { font:var(--reading-size)/var(--reading-leading) var(--font-body) }
 dialog label { display:block; margin:14px 0 6px }
 dialog h2 { font-size:25px }
 #source-dialog[open] { position:fixed; inset:4vh 0 auto; z-index:10; margin:auto; width:min(900px,94vw) }
@@ -310,7 +340,6 @@ dialog h2 { font-size:25px }
 @media(max-width:1120px) {
   #cover { gap:28px; padding-block:38px }
   .toolbar { gap:20px }
-  #book-introduction { font-size:15px }
 }
 @media(max-width:950px) {
   .reader-layout { display:block }
@@ -323,14 +352,13 @@ dialog h2 { font-size:25px }
   .toolbar { gap:8px; font-size:14px; justify-content:space-between; padding:0 4% }
   .toolbar>button,.tools summary { padding:0 }
   #cover,#cover.has-introduction { grid-template-columns:23% minmax(0,1fr); gap:28px 32px; padding-block:32px }
-  #cover #book-introduction { grid-column:1/-1; font-size:16px }
+  #cover #book-introduction { grid-column:1/-1 }
   #intro-title { margin-bottom:12px }
   .lead { margin-top:14px }
   .reading-actions { margin-top:16px }
-  .reading-surface { padding:24px 0 54px; font-size:17px }
+  .reading-surface { padding:24px 0 54px }
   .kicker { padding-top:8px }
   .kicker+h2 { font-size:30px }
-  .original-text p { font-size:18px }
   .reading-surface>section { margin-top:24px }
   .check-box { padding:18px }
   .map-heading h2 { font-size:25px }
@@ -355,7 +383,7 @@ dialog h2 { font-size:25px }
   .reading-actions,.lead,#reading-notice { grid-column:1/-1 }
   .lead { margin-top:20px; font-size:17px }
   #start { min-height:46px; padding-inline:18px }
-  #book-introduction { margin-top:26px; line-height:1.82 }
+  #book-introduction { margin-top:26px }
   #intro-title { font-size:17px }
   .map-heading { display:block; padding:0 }
   .map-heading h2 { margin:0 0 13px }
@@ -378,10 +406,10 @@ dialog h2 { font-size:25px }
   .graph-plot.relationships button { font-size:18px; padding:8px 10px }
   .graph-plot.relationships small { font-size:12px }
   .graph-controls select { font-size:16px }
-  .intro { font-size:17px; margin-bottom:9px }
+  .intro { margin-bottom:9px }
   .intro+.muted,.book-position { display:block; font-size:12px; margin:0; line-height:1.8 }
   .chapter-guide { padding:14px 0 4px }
-  .chapter-guide>p { font-size:16px; line-height:1.85; margin:8px 0 }
+  .chapter-guide>p { margin:8px 0 }
   .chapter-flow,.visual-flow { grid-template-columns:minmax(0,1fr); margin:14px 0 6px; gap:10px }
   .chapter-flow li { display:grid; grid-template-columns:1.4rem 25% minmax(0,1fr); gap:0 8px }
   .chapter-flow li::before { font-size:16px; line-height:1.6; margin:0 }

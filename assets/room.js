@@ -59,7 +59,7 @@
         year: 'numeric', month: '2-digit', day: '2-digit'
       }).replaceAll('/', '.');
     }
-    return { el, title, stars: Number(el.dataset.stars), key: normalize(title + (el.querySelector('.plaza .caption span')?.textContent || '')), recent: Number(el.dataset.read) };
+    return { el, title, stars: Number(el.dataset.stars), key: normalize(title + (el.dataset.search || '')), recent: Number(el.dataset.read) };
   });
   function filter() {
     const term = normalize(search.value);

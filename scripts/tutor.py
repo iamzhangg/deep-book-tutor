@@ -136,12 +136,42 @@ def source_reader(path, source):
     return reader
 
 
+def validate_bibliography(meta):
+    for key, limit in {'subtitle': 240, 'original_title': 240, 'translator': 240,
+                       'publisher': 240, 'author_bio': 1200, 'audience': 400}.items():
+        if key in meta:
+            text = meta[key]
+            string(text, 'book.' + key)
+            require(text.isprintable() and len(text) <= limit, f'book.{key} 应为最多 {limit} 字的单行文本')
+    for key in ('publication_year', 'original_year'):
+        if key in meta:
+            year = meta[key]
+            require(isinstance(year, str) and re.fullmatch(r'[1-9][0-9]{3}', year),
+                    f'book.{key} 应为四位年份字符串')
+    if 'isbn' in meta:
+        string(meta['isbn'], 'book.isbn')
+        code = re.sub(r'[- ]', '', meta['isbn']).upper()
+        if re.fullmatch(r'[0-9]{9}[0-9X]', code):
+            valid = sum((10 - i) * (10 if d == 'X' else int(d)) for i, d in enumerate(code)) % 11 == 0
+        else:
+            valid = re.fullmatch(r'97[89][0-9]{10}', code) and sum(
+                (1 if i % 2 == 0 else 3) * int(d) for i, d in enumerate(code)) % 10 == 0
+        require(valid and len(meta['isbn']) <= 32, 'book.isbn 请核对 ISBN-10 或 ISBN-13 及校验位')
+    tags = meta.get('tags', [])
+    require(isinstance(tags, list) and len(tags) <= 8, 'book.tags 应为最多 8 个主题的数组')
+    for tag in tags:
+        string(tag, 'book.tags')
+        require(tag == tag.strip() and tag.isprintable() and len(tag) <= 24, 'book.tags 每项最多 24 字，单行且无首尾空格')
+    require(len(set(tags)) == len(tags), 'book.tags 主题重复')
+
+
 def validate(book, source=None):
     require(isinstance(book, dict) and book.get('schema_version') == 1, 'book schema_version 必须为 1')
     meta = book.get('book', {})
     require(isinstance(meta, dict), 'book 必须是对象')
     for key in ('id', 'title', 'author', 'edition', 'genre', 'core_question', 'scope_note'):
         string(meta.get(key), 'book.' + key)
+    validate_bibliography(meta)
     if 'generated_by' in meta:
         model = meta['generated_by']
         require(isinstance(model, str) and 0 < len(model.strip()) <= 80 and model == model.strip()
@@ -459,6 +489,13 @@ def book_markdown(book):
     for part in m.get('introduction', []):
         out += [part['text'], '']
         out += [f"{ref['title']}：{ref['url']}" for ref in part.get('references', [])]
+    for key, label in (('subtitle', '副标题'), ('original_title', '原书名'), ('translator', '译者'),
+                       ('publisher', '出版社'), ('publication_year', '本版出版年'), ('original_year', '原著首次出版年'),
+                       ('isbn', 'ISBN'), ('author_bio', '作者介绍'), ('audience', '适读人群')):
+        if key in m:
+            out += ['', f'{label} · {m[key]}']
+    if m.get('tags'):
+        out += ['', '主题 · ' + '、'.join(m['tags'])]
     out += ['', '## 学习目标']
     for g in book['goals']:
         out += [f'- {g["description"]}；观察方式：{g["evidence"]}']
@@ -577,7 +614,8 @@ def _render_page(book, rev, state, reader, namespace=None, cloud_sync=False, sha
         data['quote_warning'] = True
     payload = canonical(data)
     payload = payload.replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
-    css = (ROOT / 'assets/reader.css').read_text(encoding='utf-8') + '\n' + (ROOT / 'assets/tutor.css').read_text(encoding='utf-8')
+    css = '\n'.join((ROOT / 'assets' / name).read_text(encoding='utf-8')
+                     for name in ('typography.css', 'reader.css', 'tutor.css'))
     js = (ROOT / 'assets/tutor.js').read_text(encoding='utf-8')
     page = (ROOT / 'assets/reader.html').read_text(encoding='utf-8')
     page = page.replace('<!--TITLE-->', html.escape(book['book']['title']))

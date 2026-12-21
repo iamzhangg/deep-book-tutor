@@ -24,6 +24,27 @@
           <label><input type="radio" name="palette" value="dark"><span data-palette="dark" aria-hidden="true">阅</span>夜墨</label>
         </div>
       </fieldset>
+      <fieldset id="typography">
+        <legend>正文排版</legend>
+        <button type="button" id="type-reset">恢复默认排版</button>
+        <div class="type-options" role="group" aria-label="正文字体">
+          <label><input type="radio" name="reading-font" value="serif" checked><span>宋体</span></label>
+          <label><input type="radio" name="reading-font" value="sans"><span>黑体</span></label>
+          <label><input type="radio" name="reading-font" value="system"><span>系统默认</span></label>
+        </div>
+        <label class="size-label" for="reading-size">字号<output id="size-value" for="reading-size">18 px</output></label>
+        <div class="size-track"><span aria-hidden="true">小</span>
+          <input type="range" aria-label="字号" id="reading-size" min="15" max="26" step="1" value="18">
+          <span aria-hidden="true">大</span>
+        </div>
+        <div class="spacing-label" id="spacing-label">行间距</div>
+        <div class="type-options" role="group" aria-labelledby="spacing-label">
+          <label><input type="radio" name="reading-spacing" value="compact"><span>紧凑</span></label>
+          <label><input type="radio" name="reading-spacing" value="normal" checked><span>舒适</span></label>
+          <label><input type="radio" name="reading-spacing" value="loose"><span>宽松</span></label>
+        </div>
+        <div class="type-preview" aria-label="排版示例">明月松间照，<br>清泉石上流。</div>
+      </fieldset>
     <label><input id="sources-toggle" type="checkbox" checked> 显示来源</label><button id="print">打印当前页</button>
     <div class="transfer"><button id="export">导出学习记录 JSON</button><button id="export-md">导出笔记 Markdown</button><label class="file-label">导入学习记录<input id="import" type="file" accept=".json,application/json"></label><small id="record-help">本机自动保存。换设备、移动文件或备份时，可导出 JSON 后导入。</small></div>
     </div></details>

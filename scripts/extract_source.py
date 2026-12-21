@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import posixpath
+import re
 import shutil
 import subprocess
 import sys
@@ -149,11 +150,45 @@ def epub_navigation(path, units, anchors=None):
     return entries, warnings
 
 
+def epub_candidates(opf):
+    """Local evidence only. Preserve alternatives for the author to check against the imprint."""
+    fields = {}
+    metadata = opf.find('{*}metadata')
+    if metadata is None:
+        return fields
+    roles = {m.get('refines'): (m.text or '').strip() for m in metadata.findall('{*}meta')
+             if m.get('property') == 'role' and m.get('refines')}
+    for node in metadata:
+        field = node.tag.removeprefix('{http://purl.org/dc/elements/1.1/}')
+        value = ' '.join((node.text or '').split())
+        if not value or len(value) > 240:
+            continue
+        if field in ('creator', 'contributor'):
+            role = node.get('{http://www.idpf.org/2007/opf}role') or roles.get('#' + node.get('id', ''))
+            if role == 'trl':
+                field = 'translator'
+            elif role == 'aut' or (not role and field == 'creator'):
+                field = 'author'
+            else:
+                continue
+        elif field == 'identifier':
+            value = re.sub(r'^(?:urn:)?isbn:\s*', '', value, flags=re.I)
+            if not re.fullmatch(r'(?:97[89][0-9]{10}|[0-9]{9}[0-9Xx])', re.sub('[- ]', '', value)):
+                continue
+            field = 'isbn'
+        elif field not in ('title', 'publisher', 'date', 'subject'):
+            continue
+        values = fields.setdefault(field, [])
+        if value not in values and len(values) < 20:
+            values.append(value)
+    return fields
+
+
 def extract(path: Path):
     return _extract(path, None)
 
 
-def _extract(path, anchors):
+def _extract(path, anchors, candidates=None):
     ext = path.suffix.lower()
     warnings = []
     if ext == '.pdf':
@@ -178,6 +213,8 @@ def _extract(path, anchors):
             if not rootfile:
                 raise ValueError('EPUB 缺少 rootfile，不能确认阅读顺序。')
             opf = ET.fromstring(z.read(rootfile))
+            if candidates is not None:
+                candidates.update(epub_candidates(opf))
             manifest = {e.get('id'): e.get('href') for e in opf.iter() if e.tag.endswith('}item')}
             units = []
             for e in opf.iter():
@@ -214,8 +251,8 @@ def run(path, out):
     path, out = Path(path).resolve(), Path(out).resolve()
     if any((out / name).exists() for name in ('source.txt', 'source.json')):
         raise ValueError('来源目录已有文件；复用现有来源，或为新版本指定另一个输出目录。')
-    anchors = {}
-    units, warnings = _extract(path, anchors)
+    anchors, candidates = {}, {}
+    units, warnings = _extract(path, anchors, candidates)
     rendered, index, line = [], [], 1
     for number, (locator, text) in enumerate(units, 1):
         uid = f'u{number:05d}'
@@ -233,6 +270,8 @@ def run(path, out):
                 'text_sha256': hashlib.sha256(full.encode('utf-8')).hexdigest(),
                 'format': path.suffix.lower()[1:], 'units': index, 'warnings': warnings}
     if path.suffix.lower() == '.epub':
+        if candidates:
+            manifest['metadata_candidates'] = candidates
         try:
             manifest['navigation'], nav_warnings = epub_navigation(path, units, anchors)
             warnings.extend(nav_warnings)
