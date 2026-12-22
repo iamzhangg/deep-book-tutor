@@ -388,3 +388,39 @@ progress::-moz-progress-bar { background: var(--navy) }
   .account-page { padding-top: 26px }
   .account-section button { width: 100%; justify-content: center }
 }
+
+/* Shelf allowances and owner controls */
+.space-summary, .space-links { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 10px }
+.account-section .space-summary { row-gap: 6px }
+.account-section .quota-warning, .remove-hosted button, .storage .quota-warning { color: #963727 }
+.remove-hosted p { font-size: 13px }
+.resources { font-variant-numeric: tabular-nums }
+.resource-meter { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 14px;
+  border-radius: 6px; padding: 22px 24px; color: white; background: var(--night) }
+.resource-meter h2 { font: bold 20px var(--font-title) }
+.resource-meter progress { width: 100%; background: #ffffff30; accent-color: var(--champagne) }
+.resource-meter progress::-webkit-progress-bar { background: #ffffff30 }
+.resource-meter progress::-webkit-progress-value { background: var(--champagne) }
+.resource-meter progress::-moz-progress-bar { background: var(--champagne) }
+.resources dl { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 18px; margin: 24px 0 }
+.resources dt, .resources > p, .resources small, .resources summary span { color: var(--quiet); font: 14px/1.65 var(--font-display) }
+.resources dd { margin: 4px 0 0; font-size: 18px; font-weight: 600 }
+.resources > p { margin-bottom: 24px }
+.resources .account-section { padding: 0 }
+.resources .account-section > summary { padding: 18px 0; font: bold 21px/1.5 var(--font-title) }
+.resources .account-section[open] { padding-bottom: 20px }
+.resources summary span { float: right; line-height: 32px }
+.resources summary::marker { color: var(--brass); font-size: .75em }
+.limit-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); align-items: end; gap: 16px }
+.resource-list ul { list-style: none; margin: 0; padding: 0 }
+.resource-list li { padding: 16px 0 }
+.resource-list li + li { border-top: 1px solid var(--line) }
+.resource-list strong { color: var(--ink) }
+.resource-list small { display: block; margin-top: 3px }
+.resource-list li summary { padding: 10px 0 }
+.resource-list li form { margin-top: 12px }
+@media (max-width: 600px) {
+  .resources dl { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 14px }
+  .resource-meter { padding: 18px; gap: 8px }
+  .limit-fields { grid-template-columns: 1fr }
+}

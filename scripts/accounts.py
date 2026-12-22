@@ -8,6 +8,7 @@ from html import escape
 
 from hosting_common import private_write, require
 import hosting_views as views
+import resources
 
 AVATARS = '山海月星云松竹书'
 
@@ -163,18 +164,16 @@ def account_page(c, prefix, row, key, message='', error=''):
     sessions = c.execute('SELECT key,device FROM sessions WHERE user=? AND expires>? AND verify_only=0 ORDER BY expires DESC',
                          (uid, time.time())).fetchall()
     devices = ''.join(f'<li>{escape(s["device"] or "未知设备")}{"（当前）" if s["key"] == key else ""}</li>' for s in sessions)
-    count, used = c.execute('SELECT count(*),coalesce(sum(size),0) FROM books WHERE user=?', (uid,)).fetchone()
+    usage = resources.usage(c, uid)
     if row['role'] == 'reader':
-        space = f'普通会员 · <a href="{prefix}/upgrade">升级会员</a>'
+        space = f'<p>普通会员 · 广场收藏 {usage["favorites"]} 本</p><a href="{prefix}/upgrade">升级会员</a>'
     else:
-        role = '主账号' if row['role'] == 'owner' else '进阶会员'
-        space = f"""{role} · 私人书籍 {count} / {row['books']} 本 · {used/2**20:.2f} / {row['quota']/2**20:g} MiB
-            <a href="{prefix}/mine">我的分享</a>"""
+        space = views.space_summary(prefix, row, usage)
     status = f'<p role="status">{escape(message)}</p>' if message else ''
     return page(prefix, '个人中心', f"""{status}
         <section class="account-section"><h2>个人资料</h2><p>公开书架会展示昵称、头像和个人简介。请勿填写敏感信息。</p>
         {form('profile', profile, '保存资料')}</section>
-        <section class="account-section"><h2>会员与空间</h2><p>{space}</p></section>
+        <section class="account-section"><h2>会员与空间</h2>{space}</section>
         <section class="account-section"><h2>登录设备</h2><ul>{devices}</ul>
         {form('devices', '', '退出其他设备')}</section>
         <section class="account-section"><h2>登录邮箱</h2><p>{escape(row['email'] or uid)}</p>

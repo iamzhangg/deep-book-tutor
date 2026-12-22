@@ -253,7 +253,8 @@ def guide(prefix, member, role=None):
           <section id="plaza"><h2>浏览与分享学习包</h2>
           <p>点书名查看简介、作者和目录。登录后点“开始阅读”进入第一讲，也可先收藏。再次阅读时会恢复上次的位置。每个版本的学习记录相互独立。</p>
           <p>上传的书默认仅自己可见。在书架点“分享到广场”，预览后决定是否附上原文，确认有权公开再提交。新分享会显示昵称和头像，并链接到你的公开书架。讲解中已有的摘录也会分享。</p>
-          <p>撤下会关闭公开入口，已收藏的用户仍可阅读原版本。私人包更新不会自动发布，需先撤下旧版再分享新版。</p></section>
+          <p>开放分享减免时，公开期间对应版本不占私人名额，无需附带原文。收藏他人的分享也不占私人名额。</p>
+          <p>撤下会关闭公开入口，已收藏的用户仍可阅读原版本。私人包更新不会自动发布，需先撤下旧版再分享新版。撤下或更新后，私人版重新计入额度。</p></section>
         </article></div></main>''' + footer())
 
 
@@ -274,7 +275,7 @@ def action_form(prefix, action, ident, label, warning=''):
 
 
 def withdraw(prefix, ident):
-    return action_form(prefix, 'withdraw', ident, '撤下分享', '已收藏的读者仍可阅读此版本。')
+    return action_form(prefix, 'withdraw', ident, '撤下分享', '已收藏的读者仍可阅读此版本。对应私人版将不再享受减免。')
 
 
 def book_card(prefix, row, public=False, member=False, role=None):
@@ -313,9 +314,16 @@ def book_card(prefix, row, public=False, member=False, role=None):
         action = action_form(prefix, 'remove', ident, '取消收藏',
                              '若分享已撤下，取消后将无法再打开此版本。')
     elif row['live']:
+        info += '<span>已分享 · 免占名额</span>' if row.get('exempted') else '<span>有公开版本 · 本书计入私人额度</span>'
         action = withdraw(prefix, row['live'])
     else:
         action = f'<a href="{prefix}/share/{ident}">{icon("share")}分享到广场</a>'
+        if row.get('sha'):
+            action += f'''<details class="remove-hosted"><summary>移除托管</summary>
+                <p>仅移除书屋中的《{title}》，原链接将失效。阅读记录和本地文件保留。</p>
+                <form method="post" action="{prefix}/unpublish/{ident}">
+                <input type="hidden" name="sha" value="{escape(row['sha'])}">
+                <button name="confirm" value="remove">确认移除托管</button></form></details>'''
     href = f'{prefix}/detail/{route}/{ident}/'
     return f'''<li data-search="{search}" data-stars="{stars}" data-read="{date.timestamp() if row['cursor'] else 0}"><a class="book" href="{href}">
         <div class="binding tone-{color}" aria-hidden="true">
@@ -326,12 +334,26 @@ def book_card(prefix, row, public=False, member=False, role=None):
         </a><div class="book-action">{action}</div></li>'''
 
 
-def shelf(prefix, user, rows, oldest, detached=()):
+def space_summary(prefix, user, usage):
+    count, used = usage['count'], usage['used']
+    limit, quota = user['books'], user['quota']
+    size = f'{used/2**20:.2f}' + (f' / {quota/2**20:g}' if quota else '') + ' MiB'
+    status = ''
+    if count >= limit or (quota and used >= quota):
+        choices = '分享或移除托管书籍' if usage['exempt'] else '移除托管书籍'
+        status = f'<p class="quota-warning">私人额度已满，已有书籍仍可阅读。可在书架{choices}，腾出名额或空间再上传新书。</p>'
+    saving = (f'分享已节省 {usage["saved"]} 个私人名额。' if usage['exempt'] else '当前未开启分享减免。')
+    admin_link = f'<a href="{prefix}/admin">资源管理</a>' if user['role'] == 'owner' else ''
+    return f'''<div class="space-summary"><b>{ROLES[user["role"]]} · 私人书籍 {count} / {limit} 本</b>
+        <progress aria-label="私人书籍名额" max="{limit}" value="{min(count, limit)}"></progress>
+        <span>私人用量 {size}</span></div>{status}
+        <p>已分享 {usage["shared"]} 本 · 广场收藏 {usage["favorites"]} 本。{saving}</p>
+        <div class="space-links"><a href="{prefix}/mine">我的分享</a>{admin_link}</div>'''
+
+
+def shelf(prefix, user, rows, detached, usage):
     role = user['role']
     badge = ROLES[role]
-    policy = ('空间不足时，上传新书会自动移除最早上传的旧书。更新不改变顺序，请保留电脑上的学习包和导出的笔记。'
-              if oldest else '空间满后停止上传，保留现有书籍。')
-    used = sum(row['size'] for row in rows)
     total = len(rows)
     collection = ''
     if rows:
@@ -363,10 +385,7 @@ def shelf(prefix, user, rows, oldest, detached=()):
             <li><b>上传后打开书架</b>让 Agent 发布学习包，刷新书架即可阅读。</li></ol></section>'''
     for item in detached:
         collection += f'<div class="orphan">仍在广场 · {escape(item["title"])}{withdraw(prefix, item["id"])}</div>'
-    uploads = sum(not row['saved'] for row in rows)
-    storage = '' if role == 'reader' else f'''<div><b>书架空间</b><progress max="{user['quota']}" value="{used}"></progress>
-          <span>{used/1048576:.2f} / {user['quota']/1048576:g} MiB　·　{uploads} / {user['books']} 本</span></div>
-          <p>{policy}</p>'''
+    storage = '' if role == 'reader' else space_summary(prefix, user, usage) + '<p>空间满后停止上传，保留现有书籍。</p>'
     return document(prefix, '我的书架', 'shelf', header(prefix, True, role=role) + f'''
         <main class="wrap"><section class="banner"><div>{hero}</div></section>{collection}
         <aside class="storage">{storage}<p>首次打开需要联网。登录同一账号可同步笔记、阅读标记和上次阅读位置，记录也可导出备份。</p>
@@ -405,11 +424,13 @@ def plaza(prefix, rows, uid, role=None, heading='书屋广场'):
         <h1>{heading}</h1><p>{intro}</p></div></section>{content}</main>''' + footer())
 
 
-def confirm_share(prefix, name, meta, sha, attached, nickname):
+def confirm_share(prefix, name, meta, sha, attached, nickname, exempt=True):
     path = f'{prefix}/share/{name}'
     original = f'''<label><input type="checkbox" name="original" value="yes"> 包含学习包所附原书全文</label>
         <a href="{path}/original" target="_blank" rel="noopener">预览含原文版本 ↗</a>''' if attached else '<p>当前上传版本未附原文，只能分享讲解与练习。</p>'
     model = ' · ' + escape(meta['generated_by']) if meta.get('generated_by') else ''
+    benefit = ('分享成功可释放 1 个私人名额，无需附带原文。撤下或更新私人版后重新计入额度。'
+               if exempt else '当前未开启分享减免，分享后仍占用私人名额。')
     return document(prefix, '分享到广场', 'shelf', header(prefix, True, True) + f'''
         <main class="wrap share-panel"><span class="overline">公开分享</span>
         <h1>{escape(meta['title'])}</h1><p>{escape(meta['author'])}{model}</p>
@@ -417,7 +438,7 @@ def confirm_share(prefix, name, meta, sha, attached, nickname):
         <p>游客能看到书籍资料、简介、目录和你的昵称「{escape(nickname)}」、头像，并可访问你的公开书架，查看个人简介和其他署名分享。昵称修改后会同步更新。登录后的会员可以阅读分享内容，包括讲解中的摘录。你的笔记、作答和阅读进度不会分享。私人包更新不会改变此版本。</p>
         <a href="{prefix}/detail/books/{name}/" target="_blank" rel="noopener">核对书籍资料、作者介绍与目录 ↗</a>
         <a href="{path}/preview" target="_blank" rel="noopener">预览讲解与练习 ↗</a>{original}
-        <p>撤下后，已收藏的读者仍可阅读分享时的全部内容，包括勾选的原文。</p>
+        <p>{benefit}</p><p>撤下后，已收藏的读者仍可阅读分享时的全部内容，包括勾选的原文。</p>
         <label><input type="checkbox" name="confirm" required value="attributed"> 我已检查书籍资料、引用和个人信息，确认有权署名公开所选内容。</label>
         <button class="primary">确认分享到广场</button></form>
         <a href="{prefix}/">取消，返回书架</a></main>''' + footer())
@@ -495,3 +516,113 @@ def detail(prefix, route, ident, user, *, attributed, book, original, progress, 
           <div class="actions"><a class="primary" href="{target}">{progress}{icon("arrow")}</a>{action}</div>
         </div></div><div class="book-body"><article>{main}</article><aside>{detail_side}</aside></div>
       </main>''' + footer())
+
+
+def admin(prefix, data, message=''):
+    settings, stats = data['settings'], data['stats']
+    revision = f'<input type="hidden" name="revision" value="{settings["revision"]}">'
+    endpoint = prefix + '/admin'
+
+    def size(value):
+        if value >= 2**30:
+            return f'{value/2**30:.2f} GiB'
+        if 0 < value < 2**20:
+            return f'{value/1024:.1f} KiB'
+        return f'{value/2**20:.2f} MiB'
+
+    def number(key, label, value, low=1, high=1048576):
+        return f'''<label>{label}<input type="number" required name="{key}" min="{low}" max="{high}"
+                    value="{value}" inputmode="numeric"></label>'''
+
+    def member_item(row):
+        uid = escape(row['id'])
+        role = ROLES[row['role']] + ('' if row['active'] else ' · 已停用')
+        identity = f'{escape(row["avatar"] or "")}　{escape(row["nickname"] or uid)} · {role}'
+        email = escape(row['email'] or '')
+        label = f'<strong>{identity}</strong><small>{email}　{uid}</small>'
+        if row['role'] == 'reader':
+            return f'<li>{label}</li>'
+        quota = f' / {size(row["quota"])}' if row['quota'] else ''
+        mode = '独立额度' if row['custom'] else '角色默认'
+        target = f'<input type="hidden" name="uid" value="{uid}">{revision}'
+        reset = (f'''<form method="post" action="{endpoint}">{target}
+            <button class="text-link" name="action" value="reset">恢复角色默认额度</button></form>'''
+                 if row['custom'] else '')
+        return f'''<li><details><summary>{label}<small>私人 {row['count']} / {row['books']} 本 ·
+            {size(row['used'])}{quota}　署名分享 {row['shared']} 本 · 节省 {row['saved']} 个名额　{mode}</small></summary>
+            <form method="post" action="{endpoint}">{target}<div class="limit-fields">
+            {number('books', '私人书籍上限（本）', row['books'], 1, 1000)}
+            <label>私人容量（MiB，0 表示不限）<input type="number" name="quota_mb" min="0"
+             max="{settings['total_mb']}" inputmode="numeric" placeholder="留空保留当前额度"></label></div>
+            <button class="primary" name="action" value="member">保存独立额度</button></form>{reset}</details></li>'''
+
+    def share_item(row):
+        ident = escape(row['id'])
+        return f'''<li><a href="{prefix}/detail/shared/{ident}/">{escape(row['title'])}</a>
+            <small>{escape(row['nickname'] or row['owner'])} · {escape(row['owner'])} · {row['favorites']} 人收藏</small>
+            <small>公开副本 {size(row['size'])} · 减免的私人版 {size(row['original_size'])}</small>
+            <details><summary>下架分享</summary>
+            <p>下架后，已收藏者仍可阅读。分享者保留私人版，对应减免将取消。</p>
+            <form method="post" action="{endpoint}"><input type="hidden" name="ident" value="{ident}">
+            <button class="danger" name="action" value="withdraw">确认下架</button></form></details></li>'''
+
+    def log_item(row):
+        stamp = datetime.fromtimestamp(row['at'], timezone.utc)
+        return f'''<li><small>{stamp:%Y-%m-%d %H:%M:%S} UTC · {escape(row["actor"])}</small>
+            {escape(row["detail"])}</li>'''
+
+    def listing(key, title, render):
+        rows = data[key]
+        items = ''.join(render(row) for row in rows)
+        return f'''<details class="account-section resource-list" id="{key}">
+            <summary>{title} <span>{len(rows)}</span></summary>
+            <input hidden type="search" aria-label="搜索{title}" placeholder="搜索{title}">
+            <ul>{items}</ul><p class="no-rows"{' hidden' if rows else ''}>暂无记录</p></details>'''
+
+    fields = [
+        ('total_mb', '全站书籍容量（MiB）', 1, 1048576),
+        ('reserve_mb', '私人最低预留（MiB）', 0, 1048576),
+        ('max_users', '账号上限（人）', 1, 1000),
+        ('upload_mb', '单次上传上限（MiB）', 1, 12),
+        ('advanced_books', '进阶会员私人书籍（本）', 1, 1000),
+        ('owner_books', '主账号私人书籍（本）', 1, 1000),
+        ('owner_mb', '主账号私人容量（MiB）', 1, 1048576),
+        ('daily_mb', '全站每日流量（MiB）', 1, 1048576),
+        ('user_daily_mb', '个人每日流量（MiB）', 1, 1048576),
+    ]
+    inputs = ''.join(number(key, label, settings[key], low, high) for key, label, low, high in fields)
+    exempt = settings['exempt']
+    total = settings['total_mb'] * 2**20
+    used = stats['private'] + stats['public']
+    metrics = [
+        ('私人书籍', size(stats['private'])), ('广场占用', size(stats['public'])),
+        ('其中已撤下', size(stats['retained'])), ('广场可用', size(stats['available'])),
+        ('磁盘剩余', size(stats['free'])), ('账号', f'{stats["users"]} / {settings["max_users"]}'),
+        ('今日流量', size(stats['traffic'])), ('每日上限', size(settings['daily_mb'] * 2**20)),
+    ]
+    overview = ''.join(f'<div><dt>{k}</dt><dd>{v}</dd></div>' for k, v in metrics)
+    status = f'<p role="status">{escape(message)}</p>' if message else ''
+    if used >= total:
+        status += '<p role="alert">书籍存储已满。请检查磁盘余量，再清理或扩容。</p>'
+    elif used >= total * .9:
+        status += '<p role="alert">书籍存储已达 90%，请尽快检查剩余空间。</p>'
+    elif used >= total * .7:
+        status += '<p role="status">书籍存储已达 70%，建议复核容量分配。</p>'
+    if not stats['available'] and used < total:
+        status += '<p role="alert">广场可用空间已用完。请检查私人预留和全站容量。</p>'
+    return document(prefix, '资源管理', 'shelf', header(prefix, True, True) + f'''
+        <main class="wrap account-page resources"><h1>资源管理</h1>{status}
+        <section class="resource-meter"><h2>书籍存储</h2><b>{size(used)} / {size(total)}</b>
+        <progress aria-label="书籍存储" max="{total}" value="{min(used, total)}"></progress></section>
+        <dl>{overview}</dl>
+        <p>广场占用含公开副本、享受减免的私人版及仍被收藏的已撤下副本。每日流量按 UTC 零点重置。</p>
+        <details class="account-section" id="settings"><summary>全站额度配置</summary>
+        <p>保存后立即生效。私人预留包含已用私人空间。独立额度不跟随角色默认值调整。调低额度不会删除已有书籍。</p>
+        <form method="post" action="{endpoint}">{revision}<div class="limit-fields">{inputs}
+        <label>分享减免<select name="exempt"><option value="1"{' selected' if exempt else ''}>开启</option>
+        <option value="0"{'' if exempt else ' selected'}>关闭</option></select></label></div>
+        <p>关闭减免会将已分享的私人版重新计入个人额度。超额会员需先腾出空间或名额才能新增书籍。</p>
+        <button class="primary" name="action" value="settings">保存全站配置</button></form></details>
+        {listing('members', '会员管理', member_item)}
+        {listing('shares', '广场管理', share_item)}
+        {listing('logs', '操作记录', log_item)}</main>''' + footer())

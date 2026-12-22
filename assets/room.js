@@ -41,6 +41,18 @@
     });
   }
 
+  for (const list of document.querySelectorAll('.resource-list')) {
+    const input = list.querySelector('input[type=search]');
+    const rows = Array.from(list.querySelectorAll('li'));
+    if (!rows.length) continue;
+    input.hidden = false;
+    input.addEventListener('input', () => {
+      const query = input.value.trim().toLowerCase();
+      for (const row of rows) row.hidden = !row.textContent.toLowerCase().includes(query);
+      list.querySelector('.no-rows').hidden = rows.some(row => !row.hidden);
+    });
+  }
+
   const filters = document.querySelector('.filters');
   if (!filters) return;
   const books = document.querySelector('.books');
