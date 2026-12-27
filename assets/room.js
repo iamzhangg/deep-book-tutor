@@ -53,6 +53,27 @@
     });
   }
 
+  for (const form of document.querySelectorAll('.policy-form')) {
+    const fields = form.elements;
+    function update() {
+      const mode = fields.mode.value;
+      for (const section of form.querySelectorAll('[data-mode]')) {
+        section.hidden = !section.dataset.mode.split(' ').includes(mode);
+      }
+      for (const input of form.querySelectorAll('.policy-fields input')) {
+        input.disabled = Boolean(input.closest('[hidden]'));
+        input.required = !input.disabled && ['allowed', 'limit', 'basis', 'confirm'].includes(input.name);
+      }
+    }
+    fields.mode.addEventListener('change', () => {
+      if (fields.mode.value === 'review' && !fields.limit.validity.valid) fields.limit.value = '1';
+      fields.live.checked = false;
+      fields.confirm.checked = false;
+      update();
+    });
+    update();
+  }
+
   const filters = document.querySelector('.filters');
   if (!filters) return;
   const books = document.querySelector('.books');

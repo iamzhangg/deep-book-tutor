@@ -45,6 +45,28 @@ def share_fields(value, section='root'):
     return value
 
 
+def share_evidence(book, autonomous=False):
+    if (book['book'].get('scope') != 'full' or not book['chapters'] or not book['lessons']
+            or not all(c.get('coverage') == 'covered' for c in book['chapters'])):
+        return 'uncertain', '缺少完整的章节覆盖依据'
+    if not autonomous:
+        return 'share', '整书章节覆盖已核对'
+    goals = {g['id'] for g in book['goals'] if g.get('evidence')}
+    seen = set()
+    for lesson in book['lessons']:
+        sections = lesson['sections']
+        question = (lesson.get('check') or {}).get('question')
+        if not (question and goals.intersection(lesson['goal_ids']) and lesson.get('boundaries')
+                and any(s['kind'] == 'book' and s.get('source_spans') for s in sections)
+                and any(s['kind'] == 'interpretation' for s in sections)):
+            return 'uncertain', '部分讲次缺少原文定位、独立解释、学习证据或适用边界'
+        normalized = ''.join(question.split()).casefold()
+        if normalized in seen:
+            return 'private', '多讲重复使用同一自查问题，未体现逐讲迁移练习的差异'
+        seen.add(normalized)
+    return 'share', '适合按章自学的读者。逐讲可定位原文、对照解释和适用边界，练习各不相同。未发现本账号同源或相同内容的在架版本'
+
+
 def require(ok, message):
     if not ok:
         raise ValueError(message)

@@ -424,3 +424,48 @@ progress::-moz-progress-bar { background: var(--navy) }
   .resource-meter { padding: 18px; gap: 8px }
   .limit-fields { grid-template-columns: 1fr }
 }
+
+/* Private agent connections */
+.agent-page > p { margin-bottom: 20px; color: var(--quiet) }
+.agent-page .space-summary { margin-bottom: 24px }
+.agent-page .agent-create { grid-template-columns: minmax(0,1fr) auto; align-items: end }
+.agent-card h2, .agent-actions, .agent-books li { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 20px }
+.agent-card h2 span, .agent-card small, .agent-books code { color: var(--quiet); font: 14px/1.6 var(--font-display) }
+.agent-card h2 span { color: var(--brass) }
+.agent-card h2 .agent-active { color: #32654f }
+.agent-card h2 :is(.agent-revoked, .agent-expired) { color: var(--quiet) }
+.agent-card .agent-note { background: #f2eee3; padding: 12px 16px; color: var(--ink) }
+.agent-card small { display: block; margin: 8px 0 }
+.agent-actions details[open] { flex-basis: 100% }
+.agent-actions summary { color: #963727 }
+.agent-books ul { list-style: none; padding: 0 }
+.agent-books li { border-top: 1px solid var(--line); padding: 12px 0 }
+.agent-books li > div { flex: 1 1 300px; min-width: 0 }
+.agent-books code { display: block; font-family: monospace; font-size: 12px }
+.agent-code .snippet { justify-content: space-between }
+.agent-code .snippet p { margin: 0 }
+.agent-code .snippet button { width: auto; min-height: 40px }
+#pair-code { font-size: 18px; letter-spacing: .04em; font-weight: bold }
+@media (max-width: 520px) {
+  .agent-page .agent-create { grid-template-columns: 1fr }
+  .agent-actions > form { width: 100% }
+}
+
+/* Sharing and review */
+.share-tabs { flex-wrap: wrap; margin-top: 18px; gap: 22px }
+.share-tabs a { color: #e6edf5; font-size: 15px }
+.share-tabs [aria-current] { color: var(--champagne); font-weight: bold; box-shadow: inset 0 -2px var(--champagne) }
+.agent-policy { padding: 12px 0 20px }
+.agent-policy summary { font-weight: bold }
+.agent-policy form { padding: 16px 0 0 }
+.policy-fields { display: grid; gap: 16px; min-width: 0 }
+.agent-policy p { margin: 0; font-size: 15px }
+.agent-policy label, .agent-review label { display: block; min-width: 0 }
+.account-section input[type=checkbox] { display: inline-block; width: 18px; height: 18px; margin: 0 5px 0 0; vertical-align: -3px; accent-color: var(--navy) }
+.agent-review { padding: 18px; margin-top: 24px; background: #f2eee3; border-left: 3px solid var(--brass) }
+.agent-review p { font-size: 15px }
+.agent-review .actions { flex-wrap: wrap }
+.agent-review b { font: bold 19px/1.6 var(--font-title) }
+#agent-controls h3 { margin: 22px 0 8px }
+#agent-controls details { margin-top: 6px }
+.policy-form:has(option[value=review]:checked) .automatic-limit { display: none }

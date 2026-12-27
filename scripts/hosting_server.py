@@ -24,6 +24,9 @@ from hosting_common import MAX_REQUEST, base_url, page_payload, private_write, r
 import tutor
 import accounts
 import resources
+import agent_room
+import agent_sharing
+import share_guard
 from accounts import digest, email_address, password_hash, password_matches
 import hosting_views as views
 from hosting_views import BRAND, TAGLINE, GITHUB
@@ -31,7 +34,8 @@ from hosting_views import BRAND, TAGLINE, GITHUB
 RECORD_LIMIT = 2 * 1024**2
 USER_RECORD_LIMIT = 5 * 1024**2
 PUBLIC_FILES = ('LICENSE', 'SKILL.md', 'agents/openai.yaml', 'assets/tutor.js', 'assets/tutor.css',
-                'assets/room.css', 'assets/room.js', 'assets/room.webp', 'scripts/hosting_views.py', 'scripts/accounts.py', 'scripts/resources.py',
+                'assets/agent-protocol.txt', 'scripts/agent_archive.py', 'scripts/room_backup.py', 'references/recovery.md',
+                'assets/room.css', 'assets/room.js', 'assets/room.webp', 'scripts/hosting_views.py', 'scripts/accounts.py', 'scripts/resources.py', 'scripts/agent_room.py', 'scripts/agent_sharing.py', 'scripts/share_guard.py',
                 'assets/reader.html', 'assets/reader.css', 'assets/typography.css', 'scripts/tutor.py', 'scripts/extract_source.py',
                 'scripts/hosting_common.py', 'scripts/publish.py', 'scripts/hosting_server.py',
                 'references/data-contract.md', 'references/narrative.md', 'references/production.md',
@@ -80,6 +84,8 @@ def plaza_schema(c):
     c.execute('CREATE INDEX IF NOT EXISTS favorite_count ON favorites(share)')
     accounts.schema(c)
     resources.schema(c)
+    agent_room.schema(c)
+    agent_sharing.schema(c)
     if not any(r['name'] == 'updated' for r in c.execute('PRAGMA table_info(books)')):
         c.execute('ALTER TABLE books ADD COLUMN updated INTEGER')
     # Older confirmations promised anonymity. Only new shares opt into public attribution.
@@ -111,7 +117,7 @@ def card_row(row):
     result['info'] = json.loads(row['catalog'] or '{}')
     result['nickname'] = accounts.public_name(row) if row['attributed'] else '匿名读者'
     if not row['attributed']:
-        result.update(avatar='', bio='')
+        result.update(avatar='', bio='', agent_name='', agent_id='', maker_name='')
     return result
 
 
@@ -147,7 +153,7 @@ def shared_data(c, ident, user):
 def detail_data(c, route, ident, uid):
     shared = route == 'shared'
     if shared:
-        row = c.execute("""SELECT owner, data, created, visible, attributed,
+        row = c.execute("""SELECT owner, data, created, visible, attributed, agent_id,agent_name,maker_name,
                          (SELECT count(*) FROM favorites WHERE share=shares.id) AS stars,
                          EXISTS(SELECT 1 FROM favorites WHERE share=shares.id AND user=?) AS saved
                          FROM shares """ + SHARE_ACCESS, (uid, ident, uid)).fetchone()
@@ -179,7 +185,8 @@ def detail_data(c, route, ident, uid):
         if all(reviews.get(lesson['id']) for lesson in book['lessons']):
             progress = '重新阅读'
     attributed = not shared or row['attributed']
-    return dict(attributed=attributed, book=book, original=bool(data.get('source_reader')), progress=progress,
+    credits = {k: row[k] if shared and attributed else '' for k in ('agent_id','agent_name','maker_name')}
+    return dict(**credits, attributed=attributed, book=book, original=bool(data.get('source_reader')), progress=progress,
                 nickname=accounts.public_name(author) if attributed else '匿名读者', avatar=author['avatar'] if attributed else '', created=row['created'],
                 updated=None if shared else row['updated'], mine=uid == row['owner'], stars=row['stars'] if shared else 0, readers=readers,
                 saved=shared and row['saved'], visible=not shared or row['visible'])
@@ -350,24 +357,44 @@ class Store:
                              WHERE user=? AND key=? AND expires>? AND verify_only=0 AND active=1''',
                           (uid, key, time.time())).fetchone(), '登录已失效，请重新登录')
 
-    def share(self, user, name, original, sha, *, session_key=None):
+    @staticmethod
+    def maker(c, user, name, sha):
+        found = c.execute('''SELECT a.name FROM agent_jobs j JOIN room_agents a ON a.id=j.agent
+                             WHERE j.owner=? AND j.page_sha=? AND 'ga-'||j.plan||'-'||j.number=?''',
+                          (user, sha, name)).fetchone()
+        return found[0] if found else ''
+
+    def share(self, user, name, original, sha, *, session_key=None, credit=False):
         with self.db() as c:
             if session_key is not None:
                 self.check_session(c, user, session_key)
-            data, source_sha, _ = share_draft(c, user, name, original, sha)
-            require(not c.execute('SELECT 1 FROM shares WHERE owner=? AND slug=? AND visible=1',
-                                  (user, name)).fetchone(), '已分享，请先撤下旧版本。')
-            ident = secrets.token_hex(16)
-            meta = data['book']['book']
-            # Distinct identity for local storage, exported notes and cloud sync.
-            meta['id'] = 'shared-' + ident
-            render(data, user, cloud_sync=True, shared=True)
-            raw = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
-            c.execute('INSERT INTO shares(id,owner,slug,title,author,model,created,original,visible,data,size,catalog,attributed,source_sha) VALUES(?,?,?,?,?,?,?,?,1,?,?,?,1,?)',
-                      (ident, user, name, meta['title'], meta['author'], meta.get('generated_by'),
-                       time.time_ns(), int(original), raw, len(raw), catalog(data), source_sha))
-            resources.check_public(c, self.config, resources.storage(c, self.config))
-            return ident
+            return self.snapshot(c, user, name, original, sha, credit=credit)
+
+    draft = staticmethod(share_draft)
+
+    def snapshot(self, c, user, name, original, sha, *, agent=None, credit=False):
+        data, source_sha, _ = share_draft(c, user, name, original, sha)
+        share_guard.check(c, user, data['book'], automatic=agent is not None)
+        require(not c.execute('SELECT 1 FROM shares WHERE owner=? AND slug=? AND visible=1',
+                              (user, name)).fetchone(), '已分享，请先撤下旧版本。')
+        ident = secrets.token_hex(16)
+        meta = data['book']['book']
+        # Distinct identity for local storage, exported notes and cloud sync.
+        meta['id'] = 'shared-' + ident
+        render(data, user, cloud_sync=True, shared=True)
+        raw = json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
+        c.execute('INSERT INTO shares(id,owner,slug,title,author,model,created,original,visible,data,size,catalog,attributed,source_sha) VALUES(?,?,?,?,?,?,?,?,1,?,?,?,1,?)',
+                  (ident, user, name, meta['title'], meta['author'], meta.get('generated_by'),
+                   time.time_ns(), int(original), raw, len(raw), catalog(data), source_sha))
+        maker = self.maker(c, user, name, source_sha)
+        if maker and not credit:
+            maker = '（未署名）'
+        if maker:
+            c.execute('UPDATE shares SET agent_id=?,agent_name=?,maker_name=? WHERE id=?',
+                      (agent['id'] if agent else '',agent['name'] if agent else '',maker,ident))
+        share_guard.published(c, user, data['book'], ident)
+        resources.check_public(c, self.config, resources.storage(c, self.config))
+        return ident
 
     def change_share(self, user, ident, action, *, admin=False, session_key=None):
         with self.db() as c:
@@ -386,6 +413,8 @@ class Store:
                         SELECT 1 FROM users WHERE id=? AND active=1 AND
                         (role='owner' OR (role='advanced' AND id=shares.owner)))""", (ident, user)).rowcount:
                     raise BookNotFound()
+                own = c.execute('SELECT owner FROM shares WHERE id=?',(ident,)).fetchone()[0] == user
+                share_guard.withdraw(c, ident, admin=admin or not own)
                 anonymous = c.execute('SELECT 1 FROM shares WHERE id=? AND owner=? AND attributed=0',
                                       (ident, user)).fetchone()
                 resources.audit(c, '匿名读者' if anonymous else user, '撤下分享 · ' + ident)
@@ -402,6 +431,7 @@ class Store:
             require(c.execute('''DELETE FROM books WHERE user=? AND slug=? AND sha=? AND EXISTS
                               (SELECT 1 FROM users WHERE id=? AND active=1 AND role IN ('owner','advanced'))''',
                               (uid, name, sha, uid)).rowcount, '书籍已变更，请刷新后重试')
+            agent_sharing.invalidate(c, uid, name)
 
     def sync_records(self, user, name, value=None, shared=False):
         result, _ = self._sync_records(user, name, value, shared, None)
@@ -508,32 +538,40 @@ class Store:
         name = slug(name)
         page = render(value, user['id'], cloud_sync=True)
         sha = hashlib.sha256(page).hexdigest()
-        meta = value['book']['book']
         with self.db() as c:
             owner = c.execute('SELECT * FROM users WHERE id=? AND active=1', (user['id'],)).fetchone()
             require(owner is not None, '账户已停用')
             require(owner['role'] in PUBLISHERS, '普通会员不能上传学习包')
             require(owner['token'] == user.get('token'), '发布凭据已变更，请重新连接')
-            old = c.execute('SELECT book_id,size FROM books WHERE user=? AND slug=?', (user['id'], name)).fetchone()
-            require(not old or old['book_id'] == meta['id'], '此路径已属于另一本书，请更换路径')
-            cfg = resources.settings(c, self.config)
-            if request_bytes is None:
-                request_bytes = len(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode())
-            require(request_bytes <= cfg['upload_mb'] * resources.MIB, '学习包超过单次上传限制')
-            before = resources.usage(c, user['id'])
-            previous = resources.storage(c, self.config)
-            if old:
-                c.execute('UPDATE books SET title=?,page=?,size=?,sha=?,updated=? WHERE user=? AND slug=?',
-                          (meta['title'], page, len(page), sha, time.time_ns(), user['id'], name))
-            else:
-                latest = c.execute('SELECT coalesce(max(first_uploaded),0) FROM books').fetchone()[0]
-                first_uploaded = max(time.time_ns(), latest + 1)
-                c.execute('INSERT INTO books(user,slug,book_id,title,page,size,sha,first_uploaded) VALUES(?,?,?,?,?,?,?,?)',
-                          (user['id'], name, meta['id'], meta['title'], page, len(page), sha, first_uploaded))
-            c.execute('UPDATE books SET catalog=? WHERE user=? AND slug=?', (catalog(value), user['id'], name))
-            resources.check_upload(c, self.config, owner, before, previous)
+            self.write_private(c, owner, name, value, page, sha, request_bytes)
         return {'url': self.config['base_url'] + 'books/' + name + '/', 'sha256': sha,
                 'bytes': len(page), 'evicted': []}
+
+    def write_private(self, c, owner, name, value, page, sha, request_bytes):
+        meta = value['book']['book']
+        old = c.execute('SELECT book_id,size,page,sha FROM books WHERE user=? AND slug=?', (owner['id'], name)).fetchone()
+        require(not old or old['book_id'] == meta['id'], '此路径已属于另一本书，请更换路径')
+        if not old and re.fullmatch(r'ga-[a-f0-9]{32}-[1-9][0-9]*', meta['id']):
+            require(name == meta['id'], 'Agent 书籍标识只能用于对应路径')
+        cfg = resources.settings(c, self.config)
+        if request_bytes is None:
+            request_bytes = len(json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode())
+        require(request_bytes <= cfg['upload_mb'] * resources.MIB, '学习包超过单次上传限制')
+        before = resources.usage(c, owner['id'])
+        previous = resources.storage(c, self.config)
+        if old:
+            c.execute('UPDATE books SET title=?,page=?,size=?,sha=?,updated=? WHERE user=? AND slug=?',
+                      (meta['title'], page, len(page), sha, time.time_ns(), owner['id'], name))
+        else:
+            latest = c.execute('SELECT coalesce(max(first_uploaded),0) FROM books').fetchone()[0]
+            first_uploaded = max(time.time_ns(), latest + 1)
+            c.execute('INSERT INTO books(user,slug,book_id,title,page,size,sha,first_uploaded) VALUES(?,?,?,?,?,?,?,?)',
+                      (owner['id'], name, meta['id'], meta['title'], page, len(page), sha, first_uploaded))
+        c.execute('UPDATE books SET catalog=? WHERE user=? AND slug=?', (catalog(value), owner['id'], name))
+        resources.check_upload(c, self.config, owner, before, previous)
+        if old and old['sha'] != sha:
+            agent_sharing.invalidate(c, owner['id'], name)
+            share_guard.link(c, owner['id'], old['page'], value['book'])
 
     def budget(self, size, user='*'):
         day = time.strftime('%Y-%m-%d', time.gmtime())
@@ -572,11 +610,22 @@ def initialize(directory, url, max_users=10, total_mb=4096, daily_mb=256, user_d
     return store
 
 
-def handler(store):
+def handler(store, *, agent_zip=None, tutor_zip=None):
+    tutor_download = None
+    if tutor_zip is not None:
+        from agent_archive import validate_tutor_zip
+        tutor_download = validate_tutor_zip(tutor_zip, PUBLIC_FILES)
+    agent_download = None
+    if agent_zip is not None:
+        from agent_archive import validate_agent_zip
+        agent_download = validate_agent_zip(Path(agent_zip))
     prefix = urlsplit(store.config['base_url']).path.rstrip('/')
     origin = urlsplit(store.config['base_url'])
     expected_origin = origin.scheme + '://' + origin.netloc
     attempts, owner_attempts, lock = deque(), deque(), threading.Lock()
+
+    tutor_sha = hashlib.sha256(tutor_download).hexdigest() if tutor_download else None
+    agent_sha = hashlib.sha256(agent_download).hexdigest() if agent_download else None
 
     class Handler(BaseHTTPRequestHandler):
         server_version = 'Giometry/1'
@@ -618,7 +667,8 @@ def handler(store):
 
         def path_only(self):
             p = urlsplit(self.path)
-            require(not p.query and not p.fragment and p.path.startswith(prefix + '/'), '地址无效')
+            filter_query = p.path == prefix + '/plaza' and p.query in ('kind=agent','kind=human')
+            require((not p.query or filter_query) and not p.fragment and p.path.startswith(prefix + '/'), '地址无效')
             return p.path[len(prefix):]
 
         def body(self, limit=MAX_REQUEST):
@@ -668,6 +718,23 @@ def handler(store):
             status, body, headers = accounts.handle(store, prefix, user, path, values, cookie.value if cookie else '')
             return self.send(status, body, 'text/html', extra=headers, room=True, user=user['id'] if user else '*')
 
+        def agent_token(self):
+            auth = self.headers.get('Authorization', '')
+            require(auth.startswith('Bearer '), '需要设备凭据')
+            return auth[7:]
+
+        def manage_agents(self, fields=None):
+            user = self.reader()
+            if not user:
+                return self.send(303, '', extra={'Location': prefix + '/login'})
+            if user['role'] not in PUBLISHERS:
+                return self.room(views.notice(prefix, '进阶会员和主账号可管理私人投递。'), status=403)
+            model = agent_room.dashboard(store, user['id'], self.session_key(), fields)
+            model['private_enabled'] = agent_room.capabilities(store)['agent_private']
+            # Keep consent controls available to signed-in owners even when their
+            # transfer budget is exhausted. Book previews remain metered.
+            return self.send(200, views.agents(prefix, **model), 'text/html', room=True, control=True)
+
         def records_user(self):
             user=self.reader()
             require(user is not None, '登录已过期，请重新登录后同步；本地记录保留')
@@ -677,9 +744,23 @@ def handler(store):
         def do_GET(self):
             try:
                 p = self.path_only()
+                if p == '/agents':
+                    return self.manage_agents()
+                if preview := re.fullmatch(r'/agents/review/([a-f0-9]{32})',p):
+                    user = self.reader()
+                    require(user, '请先登录')
+                    with store.db(readonly=True) as c:
+                        store.check_session(c,user['id'],self.session_key())
+                        page = agent_sharing.review(c,store,user['id'],preview[1])
+                    return self.send(200,page,'text/html',user=user['id'])
+                if p.startswith('/v1/agent/'):
+                    uid, result = agent_room.get(store, self.agent_token(), p[len('/v1/agent/'):])
+                    return self.send(200, result, 'application/octet-stream' if isinstance(result, bytes)
+                                     else 'application/json', user=uid)
                 if p == '/v1/capabilities':
                     return self.send(200, {'protocol': 'deep-book-tutor-hosting/1', 'private': True, 'max_request_bytes': store.upload_limit(),
-                                           'storage_policy': store.storage_policy(), 'web_registration': True, 'record_sync': True, 'plaza': True})
+                                           'storage_policy': store.storage_policy(), **agent_room.capabilities(store),
+                                           'web_registration': True, 'record_sync': True, 'plaza': True})
                 record_route=re.fullmatch(r'/v1/(books|shared)/([a-z0-9-]+)/records',p)
                 if record_route:
                     user=self.records_user()
@@ -689,12 +770,18 @@ def handler(store):
                         return self.send(304,b'',extra={'ETag':etag},user=user['id'])
                     return self.send(200,result,extra={'ETag':etag},user=user['id'])
                 if p == '/skill/download':
-                    return self.send(200,skill_archive(),'application/zip',{'Content-Disposition':'attachment; filename="deep-book-tutor.zip"'})
+                    return self.send(200,tutor_download or skill_archive(),'application/zip',{'Content-Disposition':'attachment; filename="deep-book-tutor.zip"'})
+                if p == '/skill/agent/download':
+                    if agent_download is None:
+                        return self.send(404, {'error': '本站暂未提供计划技能下载'})
+                    return self.send(200, agent_download, 'application/zip',
+                                     {'Content-Disposition': 'attachment; filename="giometry-agent.zip"'})
                 if p == views.ART_PATH:
                     return self.send(200, views.ART, 'image/webp')
                 if p == '/skill':
                     user = self.reader()
-                    return self.room(views.guide(prefix, bool(user), user and user['role']))
+                    return self.room(views.guide(prefix, bool(user), user and user['role'],
+                                                 agent_sha=agent_sha, tutor_sha=tutor_sha))
                 if p == '/v1/status':
                     user = self.api_user()
                     if not user:
@@ -720,11 +807,15 @@ def handler(store):
                         store.check_session(c, uid, self.session_key())
                         resources.require_owner(c, uid)
                         data = resources.dashboard(c, store.config, store.directory)
+                        data.update(agent_enabled=agent_sharing.enabled(c), agent_blocks=share_guard.blocks(c),
+                                    pilot_count=c.execute('SELECT count(*) FROM agent_pilot_owners').fetchone()[0])
                     return self.send(200, views.admin(prefix, data), 'text/html', room=True, control=True)
                 if p in ('/account', '/forgot'):
                     return self.account(p, user)
                 by = re.fullmatch(r'/by/([0-9a-f]{32})', p)
-                if p == '/plaza' or by or (p == '/mine' and uid):
+                profile = re.fullmatch(r'/agent/([0-9a-f]{32})', p)
+                if p == '/plaza' or profile or by or (p == '/mine' and uid):
+                    kind = parse_qs(urlsplit(self.path).query).get('kind',[''])[0]
                     with store.db(readonly=True) as c:
                         owner = uid if p == '/mine' else None
                         if by:
@@ -732,14 +823,21 @@ def handler(store):
                             if not source:
                                 raise BookNotFound()
                             owner = source['owner']
-                        rows = c.execute("""SELECT s.id AS slug,title,author,model,original,s.catalog,s.attributed,
+                        rows = c.execute("""SELECT s.id AS slug,title,author,model,original,s.catalog,s.attributed,s.agent_id,s.agent_name,s.maker_name,
                             u.id,u.nickname,u.avatar,u.bio,created AS first_uploaded,NULL AS cursor,owner=? AS mine,
                             count(f.user) AS stars,coalesce(max(f.user=?),0) AS saved
                             FROM shares s JOIN users u ON u.id=s.owner LEFT JOIN favorites f ON f.share=s.id
-                            WHERE visible=1 AND (? IS NULL OR owner=?) AND (?=0 OR attributed=1) GROUP BY s.id ORDER BY created DESC""",
-                            (uid,uid,owner,owner,int(bool(by)))).fetchall()
-                    heading = '我的分享' if p == '/mine' else '公开书架' if by else '书屋广场'
-                    return self.room(views.plaza(prefix, [card_row(r) for r in rows], uid, user and user['role'], heading), user=uid or '*')
+                            WHERE visible=1 AND (? IS NULL OR owner=?) AND (?=0 OR attributed=1)
+                            AND (? IS NULL OR (s.agent_id=? AND attributed=1))
+                            AND (?='' OR (?='agent' AND s.agent_id<>'' AND attributed=1)
+                                       OR (?='human' AND s.agent_id=''))
+                            GROUP BY s.id ORDER BY created DESC""",
+                            (uid,uid,owner,owner,int(bool(by)),profile and profile[1],profile and profile[1],
+                             kind,kind,kind)).fetchall()
+                        if profile and not rows:
+                            raise BookNotFound()
+                    heading = 'Agent 书架' if profile else '我的分享' if p == '/mine' else '公开书架' if by else '书屋广场'
+                    return self.room(views.plaza(prefix, [card_row(r) for r in rows], uid, user and user['role'], heading, kind=kind), user=uid or '*')
                 detail = re.fullmatch(r'/detail/(shared|books)/([a-z0-9-]+)/', p)
                 if detail and (uid or detail[1] == 'shared'):
                     with store.db(readonly=True) as c:
@@ -769,9 +867,10 @@ def handler(store):
                     with store.db(readonly=True) as c:
                         exempt = resources.settings(c, store.config)['exempt']
                         data, sha, attached = share_draft(c, uid, draft[1], draft[2]=='/original')
+                        maker = store.maker(c, uid, draft[1], sha)
                     if draft[2]:
                         return self.send(200, render(data, None, shared=True), 'text/html', user=uid)
-                    return self.room(views.confirm_share(prefix, draft[1], data['book']['book'], sha, attached, accounts.public_name(user), exempt), user=uid)
+                    return self.room(views.confirm_share(prefix, draft[1], data['book']['book'], sha, attached, accounts.public_name(user), exempt, maker), user=uid)
                 if p == '/connect':
                     return self.room(views.entry(prefix, 'connect'), user=uid)
                 if p == '/':
@@ -780,13 +879,13 @@ def handler(store):
                         user = dict(c.execute('SELECT * FROM users WHERE id=?', (uid,)).fetchone())
                         rows = c.execute("""SELECT b.slug,b.title,b.size,b.first_uploaded,r.cursor,
                                             0 AS saved,s.id AS live,1 AS visible,b.catalog,1 AS attributed,u.id,u.nickname,u.avatar,b.sha,
-                                            coalesce(s.source_sha=b.sha AND ?,0) AS exempted
+                                            coalesce(s.source_sha=b.sha AND ?,0) AS exempted,'' AS agent_id,'' AS agent_name,'' AS maker_name
                                             FROM books b JOIN users u ON u.id=b.user LEFT JOIN learning_records r
                                             ON b.user=r.user AND b.book_id=r.book_id
                                             LEFT JOIN shares s ON s.owner=b.user AND s.slug=b.slug AND s.visible=1
                                             WHERE b.user=?
                                             UNION ALL
-                                            SELECT s.id,s.title,0,f.added,r.cursor,1,NULL,s.visible,s.catalog,s.attributed,u.id,u.nickname,u.avatar,NULL,0
+                                            SELECT s.id,s.title,0,f.added,r.cursor,1,NULL,s.visible,s.catalog,s.attributed,u.id,u.nickname,u.avatar,NULL,0,s.agent_id,s.agent_name,s.maker_name
                                             FROM favorites f JOIN shares s ON s.id=f.share JOIN users u ON u.id=s.owner
                                             LEFT JOIN learning_records r ON r.user='shared:'||f.user
                                             AND r.book_id='shared-'||s.id WHERE f.user=?
@@ -829,6 +928,24 @@ def handler(store):
             try:
                 p = self.path_only()
                 require(not self.headers.get('Origin') or self.headers['Origin'] == expected_origin, '来源不匹配')
+                if p == '/agents':
+                    require(self.headers.get('Origin') == expected_origin, '请从本站网页提交')
+                    values = parse_qs(self.body(16384).decode(), keep_blank_values=True, max_num_fields=14)
+                    require(all(len(v)==1 for v in values.values()), '表单字段重复')
+                    if values.get('action') == ['create']:
+                        self.throttle()
+                    return self.manage_agents({k:v[0] for k,v in values.items()})
+                if p == '/v1/agent/pair':
+                    self.throttle()
+                    return self.send(200, agent_room.pair(store, json.loads(self.body(80000))))
+                if p.startswith('/v1/agent/'):
+                    token = self.agent_token()
+                    with store.db(readonly=True) as c:
+                        agent_room.authorize(c, token)
+                    limit = 80000 if p == '/v1/agent/append' else 4096
+                    raw = self.body(store.upload_limit() if p.endswith('/books') else limit)
+                    uid, result = agent_room.post(store, token, p[len('/v1/agent/'):], json.loads(raw), len(raw))
+                    return self.send(200, result, user=uid)
                 record_route=re.fullmatch(r'/v1/(books|shared)/([a-z0-9-]+)/records',p)
                 if record_route:
                     require(self.headers.get('Origin')==expected_origin, '请从本站网页同步')
@@ -852,7 +969,10 @@ def handler(store):
                         with store.db() as c:
                             store.check_session(c, user['id'], self.session_key())
                             resources.require_owner(c, user['id'])
-                            resources.configure(c, store.config, user['id'], fields)
+                            if fields['action'] in ('agent_switch','agent_unblock'):
+                                agent_sharing.admin(c, user['id'],fields)
+                            else:
+                                resources.configure(c, store.config, user['id'], fields)
                     return self.send(303, '', extra={'Location': prefix + '/admin'})
                 removal = re.fullmatch(r'/unpublish/([a-z0-9-]+)', p)
                 if removal:
@@ -873,9 +993,10 @@ def handler(store):
                     if action == 'share':
                         if user['role'] not in PUBLISHERS:
                             return self.room(views.notice(prefix, '普通会员不能分享学习包。'), status=403, user=user['id'])
-                        fields = parse_qs(self.body(1024).decode(), max_num_fields=3)
+                        fields = parse_qs(self.body(1024).decode(), max_num_fields=4)
                         require(fields.get('confirm') == ['attributed'], '请从书架重新预览，并确认署名分享范围。')
-                        store.share(user['id'], slug(ident), fields.get('original') == ['yes'], fields['sha'][0], session_key=self.session_key())
+                        store.share(user['id'], slug(ident), fields.get('original') == ['yes'], fields['sha'][0], session_key=self.session_key(),
+                                    credit=fields.get('credit')==['yes'])
                     else:
                         store.change_share(user['id'], ident, action, session_key=self.session_key())
                     target = '/plaza' if action == 'share' else '/'
@@ -942,7 +1063,7 @@ def handler(store):
                 self.send(404, {'error':'书目不存在'})
             except (ValueError, KeyError, TypeError, IndexError, RecursionError) as e:
                 message = str(e) if isinstance(e, ValueError) and not isinstance(e, json.JSONDecodeError) else '请求数据无效'
-                if urlsplit(self.path).path in (prefix + '/account', prefix + '/forgot', prefix + '/admin') or urlsplit(self.path).path.startswith((prefix + '/share/', prefix + '/unpublish/')):
+                if urlsplit(self.path).path in (prefix + '/account', prefix + '/forgot', prefix + '/admin', prefix + '/agents') or urlsplit(self.path).path.startswith((prefix + '/share/', prefix + '/unpublish/')):
                     return self.room(views.notice(prefix, message), status=400)
                 if urlsplit(self.path).path in (prefix + '/login', prefix + '/logout', prefix + '/register', prefix + '/connect', prefix + '/upgrade'):
                     route = urlsplit(self.path).path[len(prefix)+1:]
@@ -1005,6 +1126,8 @@ def main():
     q = sub.add_parser('revoke'); q.add_argument('--user', required=True)
     q = sub.add_parser('revoke-invite'); q.add_argument('--file', required=True)
     q = sub.add_parser('serve'); q.add_argument('--port', type=int, default=8791)
+    q.add_argument('--tutor-zip', type=Path, help='提供经核对的 deep-book-tutor 正式 ZIP，省略时按本站程序打包')
+    q.add_argument('--agent-zip', type=Path, help='另行提供经核对的 giometry-agent ZIP 供公开下载')
     args = p.parse_args()
     try:
         if args.command == 'init':
@@ -1041,7 +1164,7 @@ def main():
                 with store.db() as c:
                     require(c.execute('UPDATE invites SET revoked=1 WHERE code=?', (digest(code),)).rowcount == 1, '邀请码不存在')
             elif args.command == 'serve':
-                Server(('127.0.0.1', args.port), handler(store)).serve_forever()
+                Server(('127.0.0.1', args.port), handler(store, agent_zip=args.agent_zip, tutor_zip=args.tutor_zip)).serve_forever()
         print('完成；凭据仅写入指定本机文件，不在终端显示。')
         return 0
     except (ValueError, OSError, KeyError) as e:

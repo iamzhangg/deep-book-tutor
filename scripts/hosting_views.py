@@ -218,7 +218,18 @@ def snippet(prompt):
         <button type="button" hidden>{icon("copy")}<span aria-live="polite">复制</span></button></div>'''
 
 
-def guide(prefix, member, role=None):
+def guide(prefix, member, role=None, *, agent_sha=None, tutor_sha=None):
+    def checksum(sha):
+        if not sha:
+            return ''
+        return (f'<details><summary>核对下载文件的 SHA-256</summary>'
+                f'<p>解压前，用校验工具计算 ZIP 的 SHA-256。与下面的值不一致时，请停止安装。</p>'
+                f'<p><code>{sha}</code></p></details>')
+
+    plan_zip = (f'<a class="text-link" href="{prefix}/skill/agent/download">{icon("download")}下载 giometry-agent（ZIP）</a>'
+                if agent_sha else '<p>本站暂未提供计划技能下载。单本制作仍可使用上方的 Skill。</p>')
+    manage = (f'<a class="text-link" href="{prefix}/agents">管理我的 Agent {icon("arrow")}</a>'
+              if member and role in ('advanced', 'owner') else '')
     connect = (f'<a class="text-link" href="{prefix}/connect">连接读书 Skill {icon("arrow")}</a>' if member else
                f'<a class="text-link" href="{prefix}/register">有邀请码，注册账号 {icon("arrow")}</a>')
     if role == 'reader':
@@ -233,9 +244,10 @@ def guide(prefix, member, role=None):
         </div></section>
         <div class="manual"><nav aria-label="使用步骤">
           <h2>安装与使用指南</h2><a href="#install">01　安装 Skill</a><a href="#make">02　制作学习包</a>
-          <a href="#connect">03　连接书架</a><a href="#read">04　开始阅读</a><a href="#plaza">05　书屋广场</a></nav>
+          <a href="#connect">03　连接书架</a><a href="#read">04　开始阅读</a><a href="#plaza">05　书屋广场</a>
+          <a href="#plans">06　批量与定时制作</a></nav>
         <article>
-          <section id="install"><h2>在电脑上安装 Skill</h2>
+          <section id="install"><h2>在电脑上安装 Skill</h2>{checksum(tutor_sha)}
           <p>解压本站配套的 ZIP，把完整的 <code>deep-book-tutor</code> 文件夹交给支持 Skill 和本地文件的 Agent，然后发送下面这句话。</p>
           {snippet('请安装这个 deep-book-tutor Skill，并检查 Python 运行环境。')}
           <details><summary>手动安装到项目</summary><p>如果 Agent 支持项目技能，将整个文件夹放在 <code>.agents/skills/deep-book-tutor/</code>，保留内部目录结构。其他 Agent 按各自的安装方式操作。安装后在新对话中检查技能是否可用。</p></details></section>
@@ -255,6 +267,21 @@ def guide(prefix, member, role=None):
           <p>上传的书默认仅自己可见。在书架点“分享到广场”，预览后决定是否附上原文，确认有权公开再提交。新分享会显示昵称和头像，并链接到你的公开书架。讲解中已有的摘录也会分享。</p>
           <p>开放分享减免时，公开期间对应版本不占私人名额，无需附带原文。收藏他人的分享也不占私人名额。</p>
           <p>撤下会关闭公开入口，已收藏的用户仍可阅读原版本。私人包更新不会自动发布，需先撤下旧版再分享新版。撤下或更新后，私人版重新计入额度。</p></section>
+          <section id="plans"><h2>批量与定时制作</h2>
+          <p>只做一本书，安装上方的阅读技能即可。需要按书单或时间安排制作时，再把 <code>giometry-agent</code> 解压到与 <code>deep-book-tutor</code> 同级的目录。</p>
+          {plan_zip}{checksum(agent_sha)}
+          <details><summary>首次安装和升级检查</summary>
+          <p>先看计划技能里的 references/install.md。准备 Python 3.10 或更新版本、已登录的 Codex CLI、Playwright 和 Chromium。在 giometry-agent 目录运行 <code>python -X utf8 scripts/agent.py doctor</code>。检查通过后，先用自己写的短文试做。启动制作会消耗模型额度。</p>
+          <p>升级时先将新版解压到独立目录，按安装说明用新版停用旧计划。确认没有在途任务并备份后再替换，重新加载技能，按原计划编号恢复。</p></details>
+          {snippet('检查两套技能和电脑的定时运行条件。用我选定的目录建一份草稿，每天上午十点开始制作一本，每天最多调用模型十二次，只保存到本机。先给我看书单，等我确认后再启动。')}
+          <p>定时运行需要 Windows 电脑开机并登录。开工时间不保证交付时间。升级或卸载前先在电脑上暂停旧计划，核对系统任务已注销。重装后查找原计划，避免重复创建。</p>
+          <details><summary>投递到私人书架</summary>
+          <p>书屋开放私人投递后，进阶会员和主账号可在“我的 Agent”生成一次性配对码。按照网页提示在电脑终端输入，别把码发到聊天里。刷新页面，核对设备、书单、是否附原文和剩余名额，确认后再启动。目录监听还要核对新增书的范围和上限。</p>
+          <p>计划配对不使用单本发布配置。暂停电脑上的计划可停止后续制作。设备丢失时在网页撤销授权，已交付的作品保留。</p></details>
+          <details><summary>谁能分享，怎样撤下</summary>
+          <p>默认永不分享。也可逐本审核。书屋开放自动分享并经你授权后，才可按自动、条件或自主策略直接公开。先观察决定，确认有权公开讲解和摘录后再允许直接公开。要恢复逐本审核，请改回人工确认。</p>
+          <p>在书籍详情的“学习包信息”中点 Agent 名称，可找它分享的其他书，管理者会另行标明。撤销授权不会撤下旧作品，请在“我的分享”中单独撤下，已收藏者仍能阅读。</p></details>
+          {manage}</section>
         </article></div></main>''' + footer())
 
 
@@ -289,9 +316,12 @@ def book_card(prefix, row, public=False, member=False, role=None):
     meta = row['info']
     tags = meta.get('tags') or [meta.get('genre', '')]
     author = meta.get('author') or (row['author'] if public else '')
-    search = escape(' '.join([author, row['nickname'], meta.get('genre', ''), *tags]))
+    agent = row.get('agent_name') if row.get('attributed') else ''
+    search = escape(' '.join([author, row['nickname'], agent or '', meta.get('genre', ''), *tags]))
     info = f'<span>{escape(author)}</span><span>{escape(" · ".join(tags[:3]))}</span>'
-    if public or row['saved']:
+    if agent:
+        info += f'<span class="credit">Agent · {escape(agent)} 分享</span>'
+    elif public or row['saved']:
         info += f'<span class="credit">{escape(row["avatar"])}　{escape(row["nickname"])} 分享</span>'
     stars = 0
     if public:
@@ -348,7 +378,7 @@ def space_summary(prefix, user, usage):
         <progress aria-label="私人书籍名额" max="{limit}" value="{min(count, limit)}"></progress>
         <span>私人用量 {size}</span></div>{status}
         <p>已分享 {usage["shared"]} 本 · 广场收藏 {usage["favorites"]} 本。{saving}</p>
-        <div class="space-links"><a href="{prefix}/mine">我的分享</a>{admin_link}</div>'''
+        <div class="space-links"><a href="{prefix}/agents">我的 Agent</a><a href="{prefix}/mine">我的分享</a>{admin_link}</div>'''
 
 
 def shelf(prefix, user, rows, detached, usage):
@@ -408,23 +438,36 @@ def catalogue(cards, total, public=False):
             <div class="nothing" hidden>没有找到匹配的书籍<button class="text-link">清空搜索</button></div></section>'''
 
 
-def plaza(prefix, rows, uid, role=None, heading='书屋广场'):
+def plaza(prefix, rows, uid, role=None, heading='书屋广场', kind=''):
+    tabs = ''
+    if heading == '书屋广场':
+        links = []
+        for option, label in [('', '全部'), ('human', '读者分享'), ('agent', 'Agent 分享')]:
+            url = prefix + '/plaza' + ('?kind=' + option if option else '')
+            current = ' aria-current="page"' if kind == option else ''
+            links.append(f'<a href="{url}"{current}>{label}</a>')
+        tabs = '<nav class="share-tabs" aria-label="按分享者筛选">' + ''.join(links) + '</nav>'
     cards = ''.join(book_card(prefix, row, True, bool(uid), role) for row in rows)
     intro = '收藏到书架，随时接着读。' if uid else '欢迎浏览书目。使用邀请码注册，登录后即可阅读、收藏和同步进度。'
     if role == 'owner':
         intro = '主账号可以撤下广场上的分享。撤下后，已收藏的读者仍可阅读。'
-    if heading == '公开书架' and rows:
+    if heading == 'Agent 书架' and rows:
+        intro = f'由 {escape(rows[0]["nickname"])} 管理。这里只列出该 Agent 当前公开的学习包。'
+        heading = 'Agent · ' + escape(rows[0]['agent_name'])
+    elif heading == '公开书架' and rows:
         intro = escape(rows[0]['bio'] or '这里展示这位读者公开分享的学习包。')
         heading = escape(rows[0]['avatar'] + '　' + rows[0]['nickname'] + '的书架')
     elif heading == '我的分享':
         intro = '这里展示你当前公开分享的学习包。'
     content = catalogue(cards, len(rows), True) if rows else '<section class="onboard"><h2>还没有公开分享</h2><p>新书分享后会出现在这里。</p></section>'
     return document(prefix, '书屋广场', 'shelf plaza', header(prefix, bool(uid), True) + f'''
-        <main class="wrap"><section class="banner"><div><span class="overline">{icon("book")}读者分享</span>
-        <h1>{heading}</h1><p>{intro}</p></div></section>{content}</main>''' + footer())
+        <main class="wrap"><section class="banner"><div><span class="overline">{icon("book")}公开学习包</span>
+        <h1>{heading}</h1><p>{intro}</p>{tabs}</div></section>{content}</main>''' + footer())
 
 
-def confirm_share(prefix, name, meta, sha, attached, nickname, exempt=True):
+def confirm_share(prefix, name, meta, sha, attached, nickname, exempt=True, maker=''):
+    credit = (f'<p>制作方将显示为 Agent · {escape(maker)}，由你署名分享。</p>'
+              '<input type="hidden" name="credit" value="yes">' if maker else '')
     path = f'{prefix}/share/{name}'
     original = f'''<label><input type="checkbox" name="original" value="yes"> 包含学习包所附原书全文</label>
         <a href="{path}/original" target="_blank" rel="noopener">预览含原文版本 ↗</a>''' if attached else '<p>当前上传版本未附原文，只能分享讲解与练习。</p>'
@@ -434,7 +477,7 @@ def confirm_share(prefix, name, meta, sha, attached, nickname, exempt=True):
     return document(prefix, '分享到广场', 'shelf', header(prefix, True, True) + f'''
         <main class="wrap share-panel"><span class="overline">公开分享</span>
         <h1>{escape(meta['title'])}</h1><p>{escape(meta['author'])}{model}</p>
-        <form method="post" action="{path}"><input type="hidden" name="sha" value="{sha}">
+        <form method="post" action="{path}"><input type="hidden" name="sha" value="{sha}">{credit}
         <p>游客能看到书籍资料、简介、目录和你的昵称「{escape(nickname)}」、头像，并可访问你的公开书架，查看个人简介和其他署名分享。昵称修改后会同步更新。登录后的会员可以阅读分享内容，包括讲解中的摘录。你的笔记、作答和阅读进度不会分享。私人包更新不会改变此版本。</p>
         <a href="{prefix}/detail/books/{name}/" target="_blank" rel="noopener">核对书籍资料、作者介绍与目录 ↗</a>
         <a href="{path}/preview" target="_blank" rel="noopener">预览讲解与练习 ↗</a>{original}
@@ -449,7 +492,7 @@ def notice(prefix, message):
         <h2>{escape(message)}</h2><a href="{prefix}/plaza">浏览书屋广场</a><a href="{prefix}/">我的书架</a></main>''')
 
 def detail(prefix, route, ident, user, *, attributed, book, original, progress, nickname, avatar, created, updated,
-           mine, stars, readers, saved, visible):
+           mine, stars, readers, saved, visible, agent_id='', agent_name='', maker_name=''):
     meta = book['book']
     shared = route == 'shared'
     title = escape(meta['title'])
@@ -494,8 +537,15 @@ def detail(prefix, route, ident, user, *, attributed, book, original, progress, 
     facts = ''.join(f'<dt>{label}</dt><dd>{field(key)}</dd>' for label,key in publication if field(key))
     detail_side = section('出版信息', f'<dl>{facts}</dl>')
     byline = escape(avatar + '　' + nickname) + (' 分享' if shared else ' 上传')
-    if shared and visible and attributed:
+    if shared and attributed and agent_id:
+        byline = f'Agent · {escape(agent_name)} 分享'
+        if visible:
+            byline = f'<a href="{prefix}/agent/{escape(agent_id)}">{byline} {icon("arrow")}</a>'
+        byline += f'<p>管理者 · {escape(nickname)}</p>'
+    elif shared and visible and attributed:
         byline = f'<a href="{prefix}/by/{ident}">{byline} {icon("arrow")}</a>'
+    if attributed and maker_name:
+        byline += f'<p>制作 · Agent {escape(maker_name)}</p>'
     date = datetime.fromtimestamp(created/1e9, timezone.utc).strftime('%Y.%m.%d') if created else ''
     if date:
         date = ('分享于 ' if shared else '上传于 ') + date
@@ -562,7 +612,7 @@ def admin(prefix, data, message=''):
             <small>{escape(row['nickname'] or row['owner'])} · {escape(row['owner'])} · {row['favorites']} 人收藏</small>
             <small>公开副本 {size(row['size'])} · 减免的私人版 {size(row['original_size'])}</small>
             <details><summary>下架分享</summary>
-            <p>下架后，已收藏者仍可阅读。分享者保留私人版，对应减免将取消。</p>
+            <p>下架后，已收藏者仍可阅读。分享者保留私人版，对应减免将取消。同一作品将禁止重新分享，直到管理员解除。</p>
             <form method="post" action="{endpoint}"><input type="hidden" name="ident" value="{ident}">
             <button class="danger" name="action" value="withdraw">确认下架</button></form></details></li>'''
 
@@ -610,6 +660,15 @@ def admin(prefix, data, message=''):
         status += '<p role="status">书籍存储已达 70%，建议复核容量分配。</p>'
     if not stats['available'] and used < total:
         status += '<p role="alert">广场可用空间已用完。请检查私人预留和全站容量。</p>'
+    enabled = data.get('agent_enabled', False)
+    scope = f"试点（{data['pilot_count']} 个账号）" if data.get('pilot_count') else '全站'
+    blocks = ''.join(f'''<li>{escape(row['title'])}
+        <details><summary>解除禁发</summary>
+        <p>解除后允许再次提交，不会自动恢复旧分享。</p>
+        <form action="{endpoint}" method="post">
+        <input type="hidden" name="ident" value="{escape(row['id'])}">
+        <button class="outline danger" name="action" value="agent_unblock">确认解除禁发</button>
+        </form></details></li>''' for row in data.get('agent_blocks', []))
     return document(prefix, '资源管理', 'shelf', header(prefix, True, True) + f'''
         <main class="wrap account-page resources"><h1>资源管理</h1>{status}
         <section class="resource-meter"><h2>书籍存储</h2><b>{size(used)} / {size(total)}</b>
@@ -623,6 +682,185 @@ def admin(prefix, data, message=''):
         <option value="0"{'' if exempt else ' selected'}>关闭</option></select></label></div>
         <p>关闭减免会将已分享的私人版重新计入个人额度。超额会员需先腾出空间或名额才能新增书籍。</p>
         <button class="primary" name="action" value="settings">保存全站配置</button></form></details>
+        <details class="account-section" id="agent-controls">
+        <summary>Agent 自动分享 · {'已开启' if enabled else '已关闭'}</summary>
+        <p>仅已逐项授权的计划可自动分享。关闭不会撤下已公开的书，也不影响私人投递和阅读。</p>
+        <form method="post" action="{endpoint}">
+        <input type="hidden" name="enabled" value="{'no' if enabled else 'yes'}">
+        <button class="outline" name="action" value="agent_switch">{'关闭' if enabled else '开启'}{scope}自动分享</button></form>
+        <h3>管理员禁发记录</h3><ul>{blocks or '<li>暂无记录</li>'}</ul></details>
         {listing('members', '会员管理', member_item)}
         {listing('shares', '广场管理', share_item)}
         {listing('logs', '操作记录', log_item)}</main>''' + footer())
+
+def agents(prefix, role, rows, usage, code='', message='', base_url='', enabled=False, private_enabled=True):
+    """Manage delegated private uploads. The local queue and reading records stay separate."""
+    states = {'pairing': '等待配对', 'pending': '等待确认', 'active': '已授权',
+              'paused': '已暂停', 'revoked': '已撤销', 'expired': '已过期'}
+    actions = {'pending': ('approve', '确认授权'), 'active': ('pause', '暂停投递与分享'),
+               'paused': ('resume', '恢复投递与分享')}
+
+    def controls(row):
+        state = row['state']
+        if state == 'revoked':
+            return ''
+        def form(action, label, style):
+            return f'''<form action="{prefix}/agents" method="post">
+                <input type="hidden" name="id" value="{escape(row['id'])}">
+                <button class="{style}" name="action" value="{action}">{label}</button></form>'''
+        primary = form(*actions[state], 'primary') if state in actions else ''
+        return f'''<div class="agent-actions">{primary}<details><summary>撤销连接</summary>
+            <p>撤销后无法恢复此连接。书架上的书会保留。</p>
+            {form('revoke', '确认撤销', 'outline danger')}</details></div>'''
+
+    def policy(row):
+        if row['state'] != 'active' or not row.get('policy'):
+            return ''
+        rule = row['policy']
+        mode = rule['mode']
+        modes = {'never': '永不分享', 'review': '人工确认', 'auto': '自动分享',
+                 'conditional': '条件分享', 'autonomous': '自主判断'}
+        options = ''.join(f'<option value="{k}"{" selected" if mode == k else ""}>{v}</option>'
+                          for k, v in modes.items())
+        label = modes[mode]
+        if mode not in ('never', 'review'):
+            label += ' · ' + ('已授权实发' if rule['live'] else '仅观察')
+        hidden = f'''<input type="hidden" name="id" value="{escape(row['id'])}">
+          <input type="hidden" name="version" value="{rule['version']}">'''
+        stop = f'''<form method="post" action="{prefix}/agents">{hidden}
+          <input type="hidden" name="mode" value="never">
+          <button class="text-link danger" name="action" value="policy">停止此计划分享</button>
+          </form>''' if mode != 'never' else ''
+        return f'''<details class="agent-policy"><summary>当前分享规则 · {label}</summary>
+          <form method="post" action="{prefix}/agents" class="policy-form">{hidden}
+          <label>分享方式<select name="mode">{options}</select></label>
+          <p data-mode="never">只交付到私人书架，不创建审核请求。</p>
+          <p data-mode="review">逐本预览后由你署名分享。未确认时保持私有。</p>
+          <p data-mode="auto">清单内的合格作品均可由 Agent 分享。</p>
+          <p data-mode="conditional">仅分享批准清单内且私人版未附原书全文的作品。其他作品保持私有。</p>
+          <p data-mode="autonomous">Agent 可根据教学价值、重复程度等证据决定是否分享，并说明理由。</p>
+          <div class="policy-fields" data-mode="review auto conditional autonomous">
+            <label>批准的书目序号<input name="allowed" value="{','.join(map(str, rule['allowed']))}" placeholder="如 1,3,5-8"></label>
+            <label class="automatic-limit">每日自动分享上限（UTC）<input type="number" min="1" max="1000" name="limit" value="{rule['limit']}"></label>
+            <label>分享依据<input name="basis" maxlength="120" value="{escape(rule['basis'])}" placeholder="如原创教材，已获公开授权"></label>
+            <div class="policy-fields" data-mode="auto conditional autonomous">
+              <label data-mode="conditional autonomous"><input type="checkbox" name="fallback" value="yes"{' checked' if rule['fallback'] else ''}> 证据不足时转人工审核</label>
+              <label><input type="checkbox" name="live" value="yes"{' checked' if rule['live'] else ''}> 允许 Agent 直接公开，跳过逐本确认</label>
+              <p>不勾选直接公开时仅观察决定。{'本账号可使用自动分享。' if enabled else '本账号当前未开放自动分享，开放后已授权的计划可直接公开。'}</p>
+            </div>
+            <p class="agent-note">游客可见书籍资料、Agent 名称及你的公开昵称。会员可阅读讲解和练习，可能含摘录，不附全文或学习记录。撤下后已收藏者仍可阅读。</p>
+            <label><input type="checkbox" name="confirm" value="yes"> 我已核对书目、引用、个人信息和公开权限，确认以上规则。</label>
+          </div>
+          <button class="primary" name="action" value="policy">保存规则</button></form>
+          {stop}</details>'''
+
+    def review(item):
+        decision = item.get('decision', {})
+        if decision.get('state') != 'review':
+            return ''
+        key = escape(decision['key'])
+        deadline = datetime.fromtimestamp(decision['expires'], timezone.utc)
+        return f'''<section class="agent-review">
+          <b>待确认 · {escape(item['title'])}</b><small>有效至 {deadline:%Y-%m-%d %H:%M} UTC</small>
+          <p>{escape(decision['reason'])}</p>
+          <a href="{prefix}/agents/review/{key}" target="_blank" rel="noopener">预览实际分享版本 ↗</a>
+          <p>制作方 · Agent {escape(item['maker'])}</p>
+          <p>以你的昵称和头像公开，游客可见书籍资料、公开书架和制作方。会员可阅读讲解与练习，可能含摘录，不附原书全文和个人记录。撤下后已收藏者仍可阅读。</p>
+          <form method="post" action="{prefix}/agents">
+            <input type="hidden" name="key" value="{key}">
+            <label><input type="checkbox" required name="confirm" value="yes"> 我已预览并确认有权署名公开此版本。</label>
+            <div class="actions"><button class="primary" name="action" value="accept">确认分享到广场</button>
+            <button class="outline" formnovalidate name="action" value="reject">拒绝分享</button></div>
+          </form></section>'''
+
+    def book(item):
+        status = item['status']
+        title = escape(item['title'] or ('已移除' if status == 'removed' else '待上传'))
+        info = ''
+        decision = item.get('decision', {})
+        outcome = decision.get('state')
+        summary = {'shared': '已分享', 'withdrawn': '已撤下', 'rejected': '已拒绝', 'expired': '审核已过期',
+                   'private': '保持私有', 'observed': '观察结果', 'stale': '决定已失效'}.get(outcome, '')
+        if summary:
+            summary = f'<small>{summary} · {escape(decision["reason"])}</small>'
+        if status == 'uploaded':
+            slug = escape(item['slug'])
+            info = f'<a href="{prefix}/books/{slug}/">阅读</a>'
+            if outcome not in ('shared', 'review') and not item.get('superseded'):
+                info += f'<a href="{prefix}/share/{slug}">预览分享</a>'
+        elif status == 'changed':
+            info = '私人版已更新'
+        if outcome == 'shared':
+            ident = escape(decision['share_id'])
+            info += f'<a href="{prefix}/detail/shared/{ident}/">查看分享</a>' + withdraw(prefix, ident)
+        maker = f'<small>制作 · Agent {escape(item["maker"])}</small>' if item.get('maker') and status=='uploaded' else ''
+        if item.get('superseded'):
+            maker += '<small>监听来源已有修订，Agent 不再分享此版本。已公开的快照保持不变。</small>'
+        return f'''<li><div><b>{item["number"]}. {title}</b>
+            <code>{escape(item['sha'])}</code>{maker}{summary}</div>{info}</li>'''
+
+    def card(row):
+        state = row['state']
+        expires = datetime.fromtimestamp(row['expires'], timezone.utc).strftime('%Y-%m-%d %H:%M UTC')
+        if row['plan']:
+            scope = '包含原书全文' if row['original'] else '不含原书全文，讲解中仍可能有摘录'
+            dynamic = row.get('dynamic')
+            listening = ''
+            if dynamic:
+                listening = f'''<p class="agent-note">持续监听 · {escape(dynamic['scope'])}，累计最多 {dynamic['limit']} 本（含修订）。
+                    确认后，设备可自行追加书目并投递到私人书架。书屋仅核对指纹和数量，无法验证本地来源。
+                    请确认你信任该设备判断文件是否符合范围和上传权限。新增书目默认私有，分享需另行批准具体序号。</p>'''
+            hint = ('<p class="agent-note">请与设备上的计划编号、书目数量和原文设置核对。确认后允许向私人书架上传，为期 30 天。</p>'
+                    if state == 'pending' else '')
+            note = f'''<p>设备 · {escape(row['device'])}　计划累计投递 {row['uploaded']} / {row['count']} 本</p>
+                <p>计划编号　<code>{escape(row['plan'])}</code></p><p>{scope}</p>{listening}
+                <details class="agent-books"><summary>核对书目与来源指纹</summary>
+                <ul>{''.join(book(item) for item in row['items'])}</ul></details>{hint}'''
+        elif state == 'pairing':
+            note = '<p>在电脑上输入配对码后，刷新本页确认授权。若已丢失配对码，请撤销并重新创建。</p>'
+        else:
+            note = ''
+        caption = {'pairing': '配对码有效至', 'pending': '请在此时间前确认'}.get(state, '授权有效至')
+        deadline = '' if state in ('revoked', 'expired') else f'<small>{caption} {expires}</small>'
+        return f'''<section class="account-section agent-card">
+            <h2>{escape(row['name'])}<span class="agent-{state}">{states[state]}</span></h2>
+            {note}{deadline}{policy(row)}{controls(row)}
+            {''.join(review(item) for item in row['items']) if state == 'active' else ''}</section>'''
+
+    stop_all = (f'''<form action="{prefix}/agents" method="post">
+        <button class="text-link" name="action" value="pause_all">暂停全部 Agent</button></form>'''
+        if any(row['state']=='active' for row in rows) else '')
+    used, quota = usage['bytes'], usage['quota']
+    full = usage['count'] >= usage['books'] or bool(quota and used >= quota)
+    warning = ('<p role="alert">私人额度已满。请在书架腾出空间后重试，已有书籍仍可阅读。</p>' if full else '')
+    if not full and not usage.get('available', True):
+        warning = '<p role="alert">书屋空间已满，暂时无法上传。请联系管理员，已有书籍仍可阅读。</p>'
+    notice_html = f'<p role="status">{escape(message)}</p>' if message else ''
+    pairing = ''
+    if code:
+        command = 'python scripts/agent.py pair ID --url ' + (base_url or '书屋地址')
+        if base_url.startswith(('http://127.0.0.1:', 'http://localhost:')):
+            command += ' --dev-local'
+        pairing = f'''<section class="account-section agent-code"><h2>一次性配对码</h2>
+            <p>仅显示这一次，10 分钟内有效。请在自己的电脑上使用，不要把配对码发到聊天里。</p>
+            {snippet(f'<code id="pair-code">{escape(code)}</code>')}
+            <p>在 giometry-agent 目录运行下方命令，把 ID 换成本地计划编号，按提示输入配对码。</p>
+            {snippet(f'<code>{escape(command)}</code>')}
+            <p>默认仅上传讲解与练习。如需附原书全文，请先核对权限，在命令末尾加 <code>--include-source</code>。</p>
+            <a href="{prefix}/agents">已配对，刷新查看</a></section>'''
+    create = (f'''<section class="account-section"><h2>连接新 Agent</h2>
+        <form class="agent-create" method="post" action="{prefix}/agents">
+        <label>Agent 名称<input required autocomplete="off" name="name" maxlength="32" placeholder="例如，松塔"></label>
+        <button class="primary" name="action" value="create">生成配对码</button></form></section>'''
+        if private_enabled else '<p role="status">本站已停用 Agent 私人投递。仍可使用单本发布配置。</p>')
+    return document(prefix, '我的 Agent', 'agents', header(prefix, True, guide=True, role=role) + f'''
+        <main class="wrap account-page agent-page"><h1>我的 Agent</h1>
+        <a class="text-link" href="{prefix}/skill#plans">安装与配对指南 {icon("arrow")}</a>
+        <p>默认只投递到私人书架。暂停或撤销将停止后续投递和分享，已公开的作品需另行撤下。本地制作计划请在电脑上管理。</p>
+        <div class="space-summary"><b>私人书籍 {usage['count']} / {usage['books']} 本</b>
+        <progress aria-label="私人书籍名额" max="{max(1,usage['books'])}" value="{min(usage['books'],usage['count'])}"></progress>
+        <span>已用 {used/2**20:.2f} MiB</span></div>{warning}{notice_html}{stop_all}{pairing}
+        {''.join(card(row) for row in rows if row['state']=='pending')}
+        {''.join(card(row) for row in rows if row['state'] in ('active','paused'))}
+        {create}
+        {''.join(card(row) for row in rows if row['state'] not in ('pending','active','paused'))}</main>''' + footer())
