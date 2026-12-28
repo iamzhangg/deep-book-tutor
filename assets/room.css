@@ -469,3 +469,5 @@ progress::-moz-progress-bar { background: var(--navy) }
 #agent-controls h3 { margin: 22px 0 8px }
 #agent-controls details { margin-top: 6px }
 .policy-form:has(option[value=review]:checked) .automatic-limit { display: none }
+
+.empty-links { display:flex; flex-wrap:wrap; gap:0 24px; margin-top:20px }

@@ -2,7 +2,13 @@
 
 以下命令从 deep-book-tutor 目录运行。ROOM 指含 config.json、hosting.sqlite 的站点数据目录。备份和恢复路径须在仅维护者能读写的私密目录下，使用不存在的新名称。不要放进网站、技能目录或公开仓库。Windows 预先限制目录 ACL。
 
-## 升级与分步启用
+## 从 0.9.0 更新到 0.10.0
+
+本次没有数据库迁移。停写并备份当前应用、配置和完整数据，验证隔离副本后替换应用目录，把服务的 --tutor-zip 与 --agent-zip 分别指向已校验的 0.10.0 与 0.1.1 正式包。保留现有数据库、权限、开关和名单。重启后核对书架、记录、配对状态及两个下载摘要。回退时使用原应用和原下载参数，保留最新数据。
+
+已有 agent_access 的站点跳过下方首次迁移及分步启用流程。不要为本次升级执行 access off、private 或 dynamic。off 会撤销现有配对凭据与租约。
+
+## 首次迁移与分步启用（仅限没有 agent_access 的旧站或新站）
 
 1. 通知维护窗口。按 giometry-agent 的 references/install.md 停止各设备调度，核对系统任务、正在制作和待审的版本。停止服务与所有写入程序，核对最后的私人、分享、撤权和下架回执。保留原版两份技能、代理配置、启动参数、整个数据目录及校验值。另用新版工具执行下列命令，首次打开旧库前完成备份。
 
@@ -16,7 +22,7 @@
    python -X utf8 scripts/room_backup.py access COPY off
    ~~~
 
-3. 按 [站点说明](hosting-server.md) 启动兼容服务，先在隔离环境验收。检查登录、原 /skill/download、单本发布与回读、书架、收藏、记录同步、额度、匿名署名和禁发。原站按相同步骤切换，严禁两个实例同时写同站数据。可在 serve 后加 --tutor-zip 指向 deep-book-tutor-v0.9.0.zip，原下载地址将提供完整发行包。另加 --agent-zip 指向 giometry-agent-v0.1.0.zip，/skill#plans 才提供独立下载 /skill/agent/download。两包须先从可信渠道分别核对 SHA-256。清单不能证明包内代码可信。替换后重启。
+3. 按 [站点说明](hosting-server.md) 启动兼容服务，先在隔离环境验收。检查登录、原 /skill/download、单本发布与回读、书架、收藏、记录同步、额度、匿名署名和禁发。原站按相同步骤切换，严禁两个实例同时写同站数据。可在 serve 后加 --tutor-zip 指向 deep-book-tutor-v0.10.0.zip，原下载地址将提供完整发行包。另加 --agent-zip 指向 giometry-agent-v0.1.1.zip，/skill#plans 才提供独立下载 /skill/agent/download。两包须先从可信渠道分别核对 SHA-256。清单不能证明包内代码可信。替换后重启。
 4. 经运营者确认，停服执行以下其中一条并重启。private 只允许固定书单，dynamic 同时允许监听。分别核对 /v1/capabilities 的 agent_private、agent_dynamic。由进阶会员重新配对和审核，先验证私人投递。自动分享另由主账号在管理页控制，先观察，再按计划批准实发。关闭自动分享后仍允许会员手动审核。agent_sharing 表示接口可用，不代表已获准实发。
 
    ~~~text

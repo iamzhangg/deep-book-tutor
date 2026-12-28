@@ -29,11 +29,18 @@ import agent_sharing
 import share_guard
 from accounts import digest, email_address, password_hash, password_matches
 import hosting_views as views
+import onboarding
 from hosting_views import BRAND, TAGLINE, GITHUB
 
 RECORD_LIMIT = 2 * 1024**2
 USER_RECORD_LIMIT = 5 * 1024**2
 PUBLIC_FILES = ('LICENSE', 'SKILL.md', 'agents/openai.yaml', 'assets/tutor.js', 'assets/tutor.css',
+                'assets/demo.json', 'assets/tour.css', 'scripts/onboarding.py',
+                'assets/tour/lesson.webp', 'assets/tour/source.webp', 'assets/tour/quiz.webp',
+                'assets/tour/notes.webp', 'assets/tour/review.webp', 'assets/tour/register.webp',
+                'assets/tour/plaza.webp', 'assets/tour/detail.webp', 'assets/tour/shelf.webp',
+                'assets/tour/install.webp', 'assets/tour/connect.webp', 'assets/tour/agents.webp',
+                'assets/tour/authorize.webp', 'assets/tour/share.webp', 'assets/tour/profile.webp', 'assets/tour/policy.webp',
                 'assets/agent-protocol.txt', 'scripts/agent_archive.py', 'scripts/room_backup.py', 'references/recovery.md',
                 'assets/room.css', 'assets/room.js', 'assets/room.webp', 'scripts/hosting_views.py', 'scripts/accounts.py', 'scripts/resources.py', 'scripts/agent_room.py', 'scripts/agent_sharing.py', 'scripts/share_guard.py',
                 'assets/reader.html', 'assets/reader.css', 'assets/typography.css', 'scripts/tutor.py', 'scripts/extract_source.py',
@@ -744,6 +751,10 @@ def handler(store, *, agent_zip=None, tutor_zip=None):
         def do_GET(self):
             try:
                 p = self.path_only()
+                if p == '/demo':
+                    return self.send(200, onboarding.demo(prefix), 'text/html')
+                if p in onboarding.IMAGES:
+                    return self.send(200, onboarding.IMAGES[p], 'image/webp')
                 if p == '/agents':
                     return self.manage_agents()
                 if preview := re.fullmatch(r'/agents/review/([a-f0-9]{32})',p):
@@ -800,6 +811,10 @@ def handler(store, *, agent_zip=None, tutor_zip=None):
                 # A publishing profile may verify a private book, never act as a signed-in member.
                 user = self.reader(allow_verification=bool(re.fullmatch(r'/books/[a-z0-9-]+/', p)))
                 uid = user['id'] if user else None
+                if p in ('/home', '/guide') or (p == '/' and not user):
+                    with store.db(readonly=True) as c:
+                        sharing = agent_sharing.enabled(c)
+                    return self.room(onboarding.page(prefix, bool(user), p == '/guide', sharing))
                 if p == '/admin':
                     if not user or user['role'] != 'owner':
                         return self.send(403, {'error': '仅主账号可管理资源'})

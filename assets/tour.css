@@ -1,0 +1,140 @@
+/* Public introduction and handbook, scoped away from the reader. */
+.tour { line-height:1.9 }
+.tour h2 { font-size:clamp(26px,2.35vw,36px); line-height:1.45; color:var(--night) }
+.tour p { color:#46566a; margin:12px 0 }
+.tour a:hover { text-decoration:underline; text-underline-offset:5px }
+.tour section.wrap { padding-block:clamp(44px,5.3vw,84px) }
+.tour figure { position:relative; margin:0; min-width:0; max-width:100% }
+.enlarge { display:block; max-width:100%; cursor:zoom-in; margin:auto }
+.enlarge::after { content:""; position:absolute; inset:0 }
+.enlarge img { display:block; width:100%; height:auto; border:1px solid #d9d7ce; border-radius:5px }
+.tour figcaption { font-size:13px; color:var(--quiet); margin-top:10px; display:flex; gap:8px; justify-content:space-between }
+.tour figcaption span { flex:none }
+.opening { color:var(--page); background:var(--night); position:relative; isolation:isolate }
+.opening::before { content:""; position:absolute; inset:0 0 0 32%; background:var(--art) center 43%/cover; filter:url(#midnight-print); mask-image:linear-gradient(90deg,transparent,black 75%); opacity:.64; z-index:-1 }
+.opening .wrap { display:grid; grid-template-columns: .98fr 1.1fr; gap:4%; align-items:center; padding-block:clamp(58px,6vw,100px) }
+.opening h1 { font-size:clamp(32px,3.45vw,53px); margin:22px 0; letter-spacing:.015em; line-height:1.42 }
+.opening p { color:#e1e8ef; font-size:clamp(16px,1.25vw,19px) }
+.opening .actions { margin:32px 0 12px }
+.opening small,.opening small a { color:#dae1eb; font-size:14px }
+.opening small a { display:inline; text-decoration:underline; text-underline-offset:4px }
+.opening img { box-shadow:0 19px 48px #08182766; border:0 }
+.opening figcaption { color:white; text-shadow:0 1px 3px #071426; background:#142943ce; padding:6px 12px; border-radius:4px }
+.paths>div { display:grid; grid-template-columns:repeat(3,1fr); margin-top:34px }
+.paths>div>div { display:flex; flex-direction:column; padding-inline:12%; border-left:1px solid var(--line) }
+.paths>div>div:first-child { padding-left:0; border:0 }
+.paths>div>div:last-child { padding-right:0 }
+.paths h3 { font:600 24px/1.4 var(--font-title) }
+.paths .icon { width:29px; height:29px; color:var(--brass); margin-bottom:18px }
+.paths a { margin-top:auto }
+.flow { background:#eeebe2 }
+.flow ol { list-style:none; padding:24px 0; display:flex; justify-content:space-between; font-size:15px }
+.flow li+li::before { content:"→"; color:var(--brass); margin-right:clamp(8px,3vw,50px) }
+.learn,.people { display:grid; grid-template-columns:2fr 3fr; gap:10%; align-items:start; border-bottom:1px solid var(--line) }
+.eyebrow { display:block; color:var(--brass); font-size:14px; letter-spacing:.14em; margin-bottom:12px }
+.tour details { border-top:1px solid var(--line); padding:0 0 2px }
+.tour summary { padding:10px 0; font-size:17px; font-weight:600 }
+.tour summary::marker { color:var(--brass); font-size:.72em }
+.tour details p { margin:0 0 20px }
+.tour .snippet p { margin:0 }
+.tour details figure { margin-bottom:18px }
+.gallery img { max-height:310px; width:auto; max-width:100%; object-fit:contain }
+.people { align-items:center; gap:9%; grid-template-columns:1fr 1.25fr }
+.people figure { max-width:335px; justify-self:center }
+.learn { align-items:center }
+.tour section.questions { padding-bottom:12px }
+.faq-heading,.faq-heading nav { display:flex; flex-wrap:wrap; align-items:center; gap:0 22px }
+.faq-heading { justify-content:space-between; margin-bottom:20px }
+.faq-heading nav { font-size:15px }
+.paired { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:0 5% }
+.paired details { padding:0 }
+.paired summary,.more-faq>summary { font:500 16px/1.6 var(--font-display); padding:12px 0; min-height:48px }
+.paired details[open]>summary { font-weight:600 }
+.paired details p { font-size:15px; margin-bottom:16px }
+.paired .snippet { display:block; margin-top:0; padding:12px 14px }
+.paired .snippet button { margin:4px 0 -6px auto }
+.handbook h3+.paired { margin-top:12px }
+.prompt-group>summary { padding-block:13px }
+.prompt-group>summary small { float:right; font-weight:400; color:var(--quiet) }
+.prompt-group[open]>summary { color:var(--brass) }
+.prompt-group .paired { margin:0 0 14px 18px }
+.more-faq>summary { color:var(--brass); font-size:15px; text-align:center; list-style:none }
+.more-faq>summary::-webkit-details-marker { display:none }
+.more-faq:not([open])>summary span:last-child,.more-faq[open]>summary span:first-child { display:none }
+.more-faq>summary::after { content:" ＋" }
+.more-faq[open]>summary::after { content:" −" }
+@media(max-width:980px) {
+ .handbook .paired { display:block }
+}
+@media(max-width:740px) {
+ .paired { display:block }
+ .faq-heading { margin-bottom:10px }
+ .faq-heading nav { font-size:14px }
+ .paired summary { font-size:15px }
+}
+.handbook { display:grid; grid-template-columns:220px minmax(0,740px); gap:8%; align-items:start; justify-content:center; padding-top:52px }
+.handbook aside { position:sticky; top:28px; max-height:92vh; overflow:auto }
+.handbook h1 { font-size:32px; margin-bottom:24px }
+.handbook nav { display:block; border-left:1px solid var(--line); padding-left:20px; margin-bottom:16px }
+.handbook nav b { color:var(--brass); font:italic 16px Georgia; margin-right:8px }
+.handbook section { scroll-margin:24px; padding-bottom:45px; margin-bottom:46px; border-bottom:1px solid var(--line) }
+.handbook h3 { margin-top:30px; font-size:21px }
+.handbook p a { display:inline; text-decoration:underline; text-underline-offset:4px }
+.handbook .primary { width:fit-content; margin:22px 0 }
+.handbook ol { padding-left:1.45em }
+.handbook li { margin-block:12px }
+.handbook pre { white-space:pre-wrap; font-size:14px }
+.handbook figure { margin:26px 0; padding:18px; background:#efede6; border-radius:6px }
+.handbook .enlarge { padding:12px; background:var(--page) }
+.handbook img { border:none; max-height:530px; object-fit:contain }
+.zoom { padding:0 14px 14px; background:var(--page); border:none; border-radius:5px; max-width:96vw; max-height:96vh }
+.zoom::backdrop { background:#07162bd9 }
+.zoom button { margin-left:auto }
+.zoom div { overflow:auto; max-height:80vh }
+.zoom img { display:block; max-width:100%; cursor:zoom-in }
+.zoom .actual { max-width:none; cursor:zoom-out }
+@media(max-width:960px) {
+ .opening .wrap { grid-template-columns:1fr 1fr }
+ .opening h1 { font-size:3.85vw }
+ .opening .actions { gap:16px }
+ .handbook { grid-template-columns:170px minmax(0,1fr); gap:4% }
+ .learn,.people { gap:5% }
+ .flow li+li::before { margin-right:8px }
+}
+@media(max-width:740px) {
+ .opening .wrap,.paths>div,.learn,.people,.handbook { display:block }
+ .opening .wrap { padding:34px 0 28px }
+ .opening h1 { font-size:clamp(26px,8vw,42px); margin:12px 0 }
+ .opening p { line-height:1.75 }
+ .opening p br { display:none }
+ .opening::before { inset:25% 0 0; mask-image:linear-gradient(transparent,black) }
+ .opening .actions { margin:20px 0 6px }
+ .opening .paper { padding-inline:14px }
+ .opening figure,.learn .gallery { margin-top:24px }
+ .tour figcaption { font-size:12px }
+ .paths>div { margin-top:10px }
+ .paths>div>div { display:grid; grid-template-columns:34px 1fr; gap:0 10px; border:0; padding:22px 0 8px }
+ .paths .icon { margin:0; width:24px }
+ .paths p,.paths a { grid-column:2; margin:5px 0 0 }
+ .paths h3 { font-size:21px }
+ .flow ol { display:grid; grid-template-columns:repeat(3,1fr); font-size:14px; row-gap:12px; text-align:center }
+ .flow li+li::before { content:none }
+ .people figure { margin:0 auto 30px }
+ .handbook { padding-top:28px }
+ .handbook aside { position:static; max-height:none; margin-bottom:34px }
+ .handbook nav { display:grid; grid-template-columns:1fr 1fr; padding:0; border:0; font-size:14px; margin-bottom:0 }
+ .handbook nav b { margin:0; font-size:13px }
+ .handbook figure { padding:8px }
+ .handbook .enlarge { padding:4px }
+ .handbook h1 { font-size:27px; margin-bottom:12px }
+}
+
+/* Reserve the illustration area when landing directly on a later chapter. */
+.handbook .enlarge img { max-width:100%; height:auto }
+@media(max-width:600px) {
+ .bar nav { column-gap:9px }
+ .opening p { text-wrap:pretty }
+}
+
+.top-link { margin-left:auto; font-size:14px }
+@media(min-width:741px){.top-link{display:none}}

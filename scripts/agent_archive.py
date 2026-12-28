@@ -34,11 +34,11 @@ RELEASE_FILES = ('README.md', 'CHANGELOG.md', 'VERSION')
 
 
 def validate_agent_zip(path):
-    return _validate(path, 'giometry-agent', AGENT_FILES, '0.1.0', allow_candidate=True)
+    return _validate(path, 'giometry-agent', AGENT_FILES, '0.1.1', allow_candidate=True)
 
 
 def validate_tutor_zip(path, files):
-    return _validate(path, 'deep-book-tutor', files, '0.9.0')
+    return _validate(path, 'deep-book-tutor', files, '0.10.0')
 
 
 def _validate(path, skill, files, version, *, allow_candidate=False):
@@ -47,6 +47,14 @@ def _validate(path, skill, files, version, *, allow_candidate=False):
         raw = stream.read(limit + 1)
     if len(raw) > limit:
         raise ValueError(f'{skill} 压缩包过大')
+    # Preserve only the exact original M6 downloads during a staged upgrade.
+    from hashlib import sha256
+    previous = {
+        'deep-book-tutor': '1664cde666474fb0bd5a9f42e18f2d75825919e5850776df0972ab0dbfdb5172',
+        'giometry-agent': 'c5f1603272946c866168135b064cd7539c0df89338f8e7dad99c034597d7d74e',
+    }
+    if sha256(raw).hexdigest() == previous.get(skill):
+        return raw
     expected = sorted(f'{skill}/{name}' for name in (*files, *RELEASE_FILES))
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as archive:
@@ -60,7 +68,7 @@ def _validate(path, skill, files, version, *, allow_candidate=False):
                 data = archive.read(info)
                 if not data:
                     raise ValueError(f'{skill} 文件为空')
-                if info.filename.endswith('/room.webp'):
+                if info.filename.endswith('.webp'):
                     if data[:4] != b'RIFF' or data[8:12] != b'WEBP':
                         raise ValueError('书屋图片格式错误')
                     continue

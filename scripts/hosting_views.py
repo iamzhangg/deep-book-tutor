@@ -120,7 +120,7 @@ def document(prefix, title, layout, body):
 
 
 def brand(prefix):
-    return f'''<a class="brand" href="{prefix}/" aria-label="{BRAND}">{MARK}
+    return f'''<a class="brand" href="{prefix}/home" aria-label="{BRAND} 首页">{MARK}
         <span>Giometry</span><b>几何书屋</b></a>'''
 
 
@@ -139,8 +139,10 @@ def field(label, name, placeholder, symbol='lock', kind='password', autocomplete
 
 def entry(prefix, route, error='', return_book='', *, account=None):
     guide = f'<a class="guide-link" href="{prefix}/skill">{icon("book")}安装与使用指南{icon("external")}</a>'
-    if route == 'login':
-        guide = f'<a class="guide-link" href="{prefix}/plaza">书屋广场</a>' + guide
+    if route in ('register', 'login'):
+        guide = f'<a class="guide-link" href="{prefix}/demo">免登录试读</a><a class="guide-link" href="{prefix}/guide">新手入门</a>' + (f'<a class="guide-link" href="{prefix}/plaza">书屋广场</a>' if route == 'login' else '')
+    elif route == 'connect':
+        guide = f'<a class="guide-link" href="{prefix}/guide#upload">第一次上传？查看图解与指令</a>'
     alert = f'<p role="alert">{escape(error)}</p>' if error else ''
     if route == 'missing':
         title = '找不到这本书'
@@ -154,7 +156,7 @@ def entry(prefix, route, error='', return_book='', *, account=None):
             <a class="primary" href="{prefix}/login">前往登录 {icon('arrow')}</a>'''
     else:
         if route == 'register':
-            title, intro, submit = '邀请码注册', '邮箱仅作登录名，无需验证，也不能用来找回密码。', '注册'
+            title, intro, submit = '邀请码注册', '请向管理员索取邀请码。邮箱仅作登录名，无需验证，也不能用来找回密码。', '注册'
             fields = (field('邮箱', 'email', '输入邮箱地址', 'mail', 'email', 'username', 254)
                       + field('密码', 'password', '至少 6 位', autocomplete='new-password', minimum=6)
                       + field('确认密码', 'confirmation', '再次输入密码', autocomplete='new-password', minimum=6)
@@ -201,11 +203,12 @@ def header(prefix, member, guide=False, role=None):
     else:
         connect = (f'<a href="{prefix}/upgrade">{icon("ticket")}升级会员</a>' if role == 'reader' else
                    f'<a href="{prefix}/connect">{icon("link")}连接读书 Skill</a>')
-        links = f'''<a href="{prefix}/skill">{icon('book')}使用指南</a>{connect}
+        links = f'''{connect}
             <form method="post" action="{prefix}/logout"><button title="退出登录" aria-label="退出登录">{icon('exit')}</button></form>'''
     if member:
+        links = f'<a href="{prefix}/home">首页</a>' + links
         links += f'<a href="{prefix}/account">个人中心</a>'
-    links = f'<a href="{prefix}/plaza">{icon("plaza")}书屋广场</a>' + links
+    links = f'<a href="{prefix}/guide">新手入门</a><a href="{prefix}/plaza">{icon("plaza")}书屋广场</a>' + links
     return f'<header class="bar"><div class="wrap">{brand(prefix)}<nav>{links}</nav></div></header>'
 
 
@@ -408,11 +411,13 @@ def shelf(prefix, user, rows, detached, usage):
     else:
         hero = f'''<span class="overline">{badge}</span><h1>欢迎来到几何书屋</h1>
             <p>书架上还没有书。连接读书 Skill，就能在这里打开电脑上做好的学习包。</p>
-            <a class="paper" href="{prefix}/skill">查看使用指南 {icon("arrow")}</a>'''
+            <a class="paper" href="{prefix}/guide#make">查看使用指南 {icon("arrow")}</a>'''
         collection = '''<section class="onboard"><h2>把第一本书放上书架</h2>
             <ol><li><b>在电脑上制作学习包</b>安装 Deep Book Tutor，把原书交给 Agent。</li>
             <li><b>下载个人配置</b>点“连接读书 Skill”，将配置私下交给 Agent。</li>
             <li><b>上传后打开书架</b>让 Agent 发布学习包，刷新书架即可阅读。</li></ol></section>'''
+    if not rows:
+        collection += f'<div class="empty-links"><a class="text-link" href="{prefix}/demo">试读完整示例 →</a><a class="text-link" href="{prefix}/guide#read">收藏与续读</a></div>'
     for item in detached:
         collection += f'<div class="orphan">仍在广场 · {escape(item["title"])}{withdraw(prefix, item["id"])}</div>'
     storage = '' if role == 'reader' else space_summary(prefix, user, usage) + '<p>空间满后停止上传，保留现有书籍。</p>'
@@ -459,7 +464,7 @@ def plaza(prefix, rows, uid, role=None, heading='书屋广场', kind=''):
         heading = escape(rows[0]['avatar'] + '　' + rows[0]['nickname'] + '的书架')
     elif heading == '我的分享':
         intro = '这里展示你当前公开分享的学习包。'
-    content = catalogue(cards, len(rows), True) if rows else '<section class="onboard"><h2>还没有公开分享</h2><p>新书分享后会出现在这里。</p></section>'
+    content = catalogue(cards, len(rows), True) if rows else f'<section class="onboard"><h2>还没有公开分享</h2><p>新书分享后会出现在这里。</p><a class="text-link" href="{prefix}/demo">先读一本完整示例 →</a></section>'
     return document(prefix, '书屋广场', 'shelf plaza', header(prefix, bool(uid), True) + f'''
         <main class="wrap"><section class="banner"><div><span class="overline">{icon("book")}公开学习包</span>
         <h1>{heading}</h1><p>{intro}</p>{tabs}</div></section>{content}</main>''' + footer())
@@ -481,7 +486,7 @@ def confirm_share(prefix, name, meta, sha, attached, nickname, exempt=True, make
         <p>游客能看到书籍资料、简介、目录和你的昵称「{escape(nickname)}」、头像，并可访问你的公开书架，查看个人简介和其他署名分享。昵称修改后会同步更新。登录后的会员可以阅读分享内容，包括讲解中的摘录。你的笔记、作答和阅读进度不会分享。私人包更新不会改变此版本。</p>
         <a href="{prefix}/detail/books/{name}/" target="_blank" rel="noopener">核对书籍资料、作者介绍与目录 ↗</a>
         <a href="{path}/preview" target="_blank" rel="noopener">预览讲解与练习 ↗</a>{original}
-        <p>{benefit}</p><p>撤下后，已收藏的读者仍可阅读分享时的全部内容，包括勾选的原文。</p>
+        <a href="{prefix}/guide#share">首次分享前，先检查哪些内容会公开 →</a><p>{benefit}</p><p>撤下后，已收藏的读者仍可阅读分享时的全部内容，包括勾选的原文。</p>
         <label><input type="checkbox" name="confirm" required value="attributed"> 我已检查书籍资料、引用和个人信息，确认有权署名公开所选内容。</label>
         <button class="primary">确认分享到广场</button></form>
         <a href="{prefix}/">取消，返回书架</a></main>''' + footer())
@@ -855,7 +860,7 @@ def agents(prefix, role, rows, usage, code='', message='', base_url='', enabled=
         if private_enabled else '<p role="status">本站已停用 Agent 私人投递。仍可使用单本发布配置。</p>')
     return document(prefix, '我的 Agent', 'agents', header(prefix, True, guide=True, role=role) + f'''
         <main class="wrap account-page agent-page"><h1>我的 Agent</h1>
-        <a class="text-link" href="{prefix}/skill#plans">安装与配对指南 {icon("arrow")}</a>
+        <a class="text-link" href="{prefix}/skill#plans">安装与配对指南 {icon("arrow")}</a><a class="text-link" href="{prefix}/guide#plan">从计划草稿到首次授权 · 图解与指令</a>
         <p>默认只投递到私人书架。暂停或撤销将停止后续投递和分享，已公开的作品需另行撤下。本地制作计划请在电脑上管理。</p>
         <div class="space-summary"><b>私人书籍 {usage['count']} / {usage['books']} 本</b>
         <progress aria-label="私人书籍名额" max="{max(1,usage['books'])}" value="{min(usage['books'],usage['count'])}"></progress>
