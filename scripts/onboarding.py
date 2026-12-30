@@ -184,8 +184,8 @@ CHAPTERS = [('start','初识书屋'),('read','读一本书'),('make','制作学�
             ('plan','安排读书计划'),('share','分享与隐私'),('help','常见问题'),('prompts','指令库')]
 
 PROMPTS = [
-    ('安装单本技能','从 github.com/iamzhangg/deep-book-tutor 的 v0.10.0 发行页下载同名版本 ZIP，用同页 .zip.sha256 核对后，安装到当前项目的技能目录。已有副本先停下告诉我，别覆盖。'),
-    ('安装计划技能','从 github.com/iamzhangg/giometry-agent 的 v0.1.1 发行页下载 ZIP，核对同页 .zip.sha256，把技能装到 deep-book-tutor 0.10.0 旁边。有旧计划先停下，不启动任务。'),
+    ('安装单本技能','从 github.com/iamzhangg/deep-book-tutor 的 v0.10.1 发行页下载同名版本 ZIP，用同页 .zip.sha256 核对后，安装到当前项目的技能目录。已有副本先停下告诉我，别覆盖。'),
+    ('安装计划技能','从 github.com/iamzhangg/giometry-agent 的 v0.1.2 发行页下载 ZIP，核对同页 .zip.sha256，把技能装到 deep-book-tutor 0.10.1 旁边。有旧计划先停下，不启动任务。'),
     ('检查安装','检查当前实际加载的 Skill、版本、重复副本和 Python 环境。如果装了 giometry-agent，也运行 doctor，逐项解释未通过的检查。不要调用制作模型或注册任务。'),
     ('制作完整课程','请用 $deep-book-tutor 按顺序精读我提供的授权原书，先报告章节完整性和预计用量，等我确认后再制作全书学习包。每讲保留依据、解释和自查，最后做全书回顾，验收后只给本地入口。'),
     ('检查原书格式','请检查我选中的这份 TXT、EPUB、PDF、Markdown 或 DOCX 原书，核对编码、目录、首尾和正文顺序。遇到扫描页或缺章先停下，不上传、不制作。'),

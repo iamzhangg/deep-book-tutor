@@ -34,11 +34,11 @@ RELEASE_FILES = ('README.md', 'CHANGELOG.md', 'VERSION')
 
 
 def validate_agent_zip(path):
-    return _validate(path, 'giometry-agent', AGENT_FILES, '0.1.1', allow_candidate=True)
+    return _validate(path, 'giometry-agent', AGENT_FILES, '0.1.2', allow_candidate=True)
 
 
 def validate_tutor_zip(path, files):
-    return _validate(path, 'deep-book-tutor', files, '0.10.0')
+    return _validate(path, 'deep-book-tutor', files, '0.10.1')
 
 
 def _validate(path, skill, files, version, *, allow_candidate=False):
@@ -47,13 +47,19 @@ def _validate(path, skill, files, version, *, allow_candidate=False):
         raw = stream.read(limit + 1)
     if len(raw) > limit:
         raise ValueError(f'{skill} 压缩包过大')
-    # Preserve only the exact original M6 downloads during a staged upgrade.
+    # Preserve only the exact original M6 and M7 downloads during a staged upgrade.
     from hashlib import sha256
     previous = {
-        'deep-book-tutor': '1664cde666474fb0bd5a9f42e18f2d75825919e5850776df0972ab0dbfdb5172',
-        'giometry-agent': 'c5f1603272946c866168135b064cd7539c0df89338f8e7dad99c034597d7d74e',
+        'deep-book-tutor': {
+            '1664cde666474fb0bd5a9f42e18f2d75825919e5850776df0972ab0dbfdb5172',
+            '3fefbd6d964ab5723f421ec27c1f9477c71f7cb6f59a552294e0d539c0caa236',
+        },
+        'giometry-agent': {
+            'c5f1603272946c866168135b064cd7539c0df89338f8e7dad99c034597d7d74e',
+            'f478c609423523308607abe62f324f8c86ac1c3231e7e0d8ca2e99481a5f25a1',
+        },
     }
-    if sha256(raw).hexdigest() == previous.get(skill):
+    if sha256(raw).hexdigest() in previous[skill]:
         return raw
     expected = sorted(f'{skill}/{name}' for name in (*files, *RELEASE_FILES))
     try:

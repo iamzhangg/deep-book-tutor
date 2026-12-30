@@ -2,9 +2,9 @@
 
 让 AI 阅读原书、组织教学，生成可以独立使用的完整学习包。老师式讲解、提示与回顾都在包内，交付后无需再次打开 Agent 陪读。
 
-**版本 0.10.0** · [更新日志与升级说明](CHANGELOG.md) · [发行页](https://github.com/iamzhangg/deep-book-tutor/releases/tag/v0.10.0)
+**版本 0.10.1** · [更新日志与升级说明](CHANGELOG.md) · [发行页](https://github.com/iamzhangg/deep-book-tutor/releases/tag/v0.10.1)
 
-旧离线学习包需使用原数据重建才能取得新界面。升级后的书屋会在打开兼容的旧书时自动应用新版阅读器。请先导出学习记录，保留原书、制作目录和个人配置。
+本次更新改善大文件传输。已经上架的学习包无需重新制作或上传。自建书屋须另行升级服务端才能使用分段传输。更新前请导出学习记录，保留原书、制作目录和个人配置。
 
 目标是帮助你解释全书主线、理解关键论证与案例、辨析适用条件，并把知识联系到自己的问题。实际理解需要通过你的问题、表达与应用来观察，生成学习包本身不等于已经学会。
 
@@ -23,7 +23,7 @@
 ## 快速开始
 
 1. 只读一本书时，安装本技能即可。准备好能运行 Python 3.10+ 的 AI 助手和一份有权交给模型处理的完整书稿。首次可用自己的 Markdown 短文。
-2. 在发行页下载 [安装包](https://github.com/iamzhangg/deep-book-tutor/releases/download/v0.10.0/deep-book-tutor-v0.10.0.zip) 和 [校验文件](https://github.com/iamzhangg/deep-book-tutor/releases/download/v0.10.0/deep-book-tutor-v0.10.0.zip.sha256)。在下载目录用 PowerShell 运行 `Get-FileHash .\deep-book-tutor-v0.10.0.zip -Algorithm SHA256`，与校验文件首列逐位核对，忽略大小写。不一致时停止安装。
+2. 在发行页下载 [安装包](https://github.com/iamzhangg/deep-book-tutor/releases/download/v0.10.1/deep-book-tutor-v0.10.1.zip) 和 [校验文件](https://github.com/iamzhangg/deep-book-tutor/releases/download/v0.10.1/deep-book-tutor-v0.10.1.zip.sha256)。在下载目录用 PowerShell 运行 `Get-FileHash .\deep-book-tutor-v0.10.1.zip -Algorithm SHA256`，与校验文件首列逐位核对，忽略大小写。不一致时停止安装。
 3. 将压缩包中的整个 `deep-book-tutor` 文件夹解压到项目的 `.agents/skills/`，重新加载宿主。在新对话附上书稿，发送“用 $deep-book-tutor 按原书顺序制作完整学习包，只在本地交付，不上传书屋。请给我入口和使用方法。”
 4. 打开交付的 HTML，试读一讲、写条笔记，再用同一浏览器重新打开检查续读。需要换设备时先导出记录。
 
@@ -50,13 +50,13 @@
 
 **首次安装**
 
-> 请从 https://github.com/iamzhangg/deep-book-tutor/releases/tag/v0.10.0 下载 deep-book-tutor-v0.10.0.zip，用同页同名 .zip.sha256 校验后，把整个 deep-book-tutor 文件夹安装到你的个人技能目录。确认 SKILL.md 直接位于该文件夹下，报告版本、路径和是否需要重启。如果已安装，请先告诉我现有版本和位置。
+> 请从 https://github.com/iamzhangg/deep-book-tutor/releases/tag/v0.10.1 下载 deep-book-tutor-v0.10.1.zip，用同页同名 .zip.sha256 校验后，把整个 deep-book-tutor 文件夹安装到你的个人技能目录。确认 SKILL.md 直接位于该文件夹下，报告版本、路径和是否需要重启。如果已安装，请先告诉我现有版本和位置。
 
 **更新**
 
-如果已运行定时计划，先按[计划停用说明](https://github.com/iamzhangg/giometry-agent/blob/v0.1.1/references/install.md)暂停调度、等待在途执行结束并备份。自建书屋请先读[迁移与恢复](references/recovery.md)。
+如果已运行定时计划，先按[计划停用说明](https://github.com/iamzhangg/giometry-agent/blob/v0.1.2/references/install.md)暂停调度、等待在途执行结束并备份。自建书屋请先读[迁移与恢复](references/recovery.md)。
 
-> 请定位当前实际使用的 deep-book-tutor，检查是否有项目和个人两份副本。先备份旧版并保留本地修改、配置、书籍和学习记录，再从 https://github.com/iamzhangg/deep-book-tutor/releases/tag/v0.10.0 下载 deep-book-tutor-v0.10.0.zip，核对同页同名 .zip.sha256 后原位更新技能。验证版本和文件完整性，告诉我生效路径及是否需要重启。不要重建已有学习包。
+> 请定位当前实际使用的 deep-book-tutor，检查是否有项目和个人两份副本。先备份旧版并保留本地修改、配置、书籍和学习记录，再从 https://github.com/iamzhangg/deep-book-tutor/releases/tag/v0.10.1 下载 deep-book-tutor-v0.10.1.zip，核对同页同名 .zip.sha256 后原位更新技能。验证版本和文件完整性，告诉我生效路径及是否需要重启。不要重建已有学习包。
 
 ## 安装到 Codex 项目
 
@@ -170,6 +170,8 @@ AI 会检查实际材料，建立 `book.json`，沿原书章节顺序写全讲�
 书屋提供 `/skill` 介绍、配套 ZIP 下载与安装指引，可从书屋找到 Skill，也可先安装 Skill 再连接书屋。配套 ZIP 和 GitHub 发布版本可能不同。电脑、手机和平板使用响应式布局；浏览器内核测试不等同于所有苹果、安卓、鸿蒙实体设备验收。
 
 ## 常见问题
+
+**已经上传，回读却中断了怎么办？** 保留本地包和原上传回执。使用书屋 API 时，沿用原配置、书目名和原文选项，在发布命令末尾加 `--verify-only`，只检查已上传的版本。若模板已变，请加 `--sha256` 并提供原回执摘要。复验仍需下载全文，先核对可用流量。详见[私人发布](references/hosting.md)。
 
 **只有书名，能否直接制作整书？** 单本制作需要能核对的完整材料。配套计划技能支持有限的授权书源。遇到同名版本、试读或来源不明时，请补充正确版本。
 

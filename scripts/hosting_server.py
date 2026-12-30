@@ -10,6 +10,7 @@ import io
 import json
 import re
 import secrets
+import socket
 import sqlite3
 import threading
 import time
@@ -580,15 +581,72 @@ class Store:
             agent_sharing.invalidate(c, owner['id'], name)
             share_guard.link(c, owner['id'], old['page'], value['book'])
 
-    def budget(self, size, user='*'):
-        day = time.strftime('%Y-%m-%d', time.gmtime())
+    def budget(self, size, user='*', *, minimum=0):
+        """Commit both reservations before sending headers. Never hold a lock during I/O."""
+        needed = max(size, minimum)
         with self.db() as c:
+            now = time.time()
+            day = time.strftime('%Y-%m-%d', time.gmtime(now))
             c.execute('DELETE FROM traffic WHERE day<>?', (day,))
             limits = resources.limits(c, self.config)
-            for who, limit in [('*', limits['daily'])] + ([(user, limits['user_daily'])] if user != '*' else []):
+            accounts = [('*', limits['daily'])] + ([(user, limits['user_daily'])] if user != '*' else [])
+            for who, limit in accounts:
+                if needed > limit:
+                    raise TransferLimit(who == '*', None)
+            for who, limit in accounts:
                 used = c.execute('SELECT bytes FROM traffic WHERE day=? AND user=?', (day, who)).fetchone()
-                require((used[0] if used else 0) + size <= limit, '今日阅读流量额度已用完，请稍后再试')
+                if (used[0] if used else 0) + needed > limit:
+                    raise TransferLimit(who == '*', 86400 - int(now) % 86400)
                 c.execute('INSERT INTO traffic VALUES(?,?,?) ON CONFLICT(day,user) DO UPDATE SET bytes=bytes+excluded.bytes', (day, who, size))
+        return day
+
+    def release_unsent(self, day, user, size):
+        # A rolled-over day must never be recreated or charged to today's counters.
+        with self.db() as c:
+            c.execute("UPDATE traffic SET bytes=bytes-? WHERE day=? AND user IN ('*',?) AND bytes>=?",
+                      (size, day, user, size))
+
+
+class TransferLimit(ValueError):
+    def __init__(self, site, retry):
+        self.scope = 'site' if site else 'personal'
+        self.retry = retry
+        label = '全站' if site else '个人'
+        reason = ('每日流量上限不足以完成本次传输，重置后仍不足，请联系管理员。' if retry is None else
+                  '今日剩余流量不足，请在北京时间上午 8 点（UTC 00:00）重置后再试。')
+        super().__init__(label + reason + '已上传的书无需重传。')
+
+    def headers(self):
+        result = {'X-Transfer-Scope': self.scope}
+        if self.retry is None:
+            result['X-Transfer-Limit'] = 'too-small'
+        else:
+            result['Retry-After'] = str(self.retry)
+        return result
+
+
+WRITE_BLOCK = 16 * 1024
+# A loopback peer may wait for several MiB of receive space before updating its
+# advertised window. At 32 KiB/s a 5 MiB window alone can take 160 s to drain.
+WRITE_TIMEOUT = 240
+
+
+def page_interval(value, size):
+    """One inclusive byte interval. Ignore unknown units, reject unsupported multipart."""
+    if not value.lower().startswith('bytes='):
+        return None
+    match = re.fullmatch(r'([0-9]*)-([0-9]*)', value[6:].strip())
+    if not match or not any(match.groups()):
+        raise ValueError
+    # Cap huge decimal inputs without depending on interpreter integer string limits.
+    def number(text):
+        return int((text.lstrip('0') or '0')[:12])
+    first, last = match.groups()
+    start = number(first) if first else max(0, size - number(last))
+    end = min(size - 1, number(last)) if first and last else size - 1
+    if start > end:
+        raise ValueError
+    return start, end
 
 
 def initialize(directory, url, max_users=10, total_mb=4096, daily_mb=256, user_daily_mb=64, dev=False, storage_policy='reject'):
@@ -644,17 +702,75 @@ def handler(store, *, agent_zip=None, tutor_zip=None):
             super().setup()
             self.connection.settimeout(20)
 
-        def send(self, status, body, mime='application/json', extra=None, user='*', room=False, control=False):
+        def send_page(self, page, mime, user):
+            # Only called after resolving this principal's current representation.
+            tag = '"' + hashlib.sha256(page).hexdigest() + '"'
+            headers = {'ETag': tag, 'Accept-Ranges': 'bytes'}
+            matches = self.headers.get_all('If-Match', [])
+            if matches and not any(item.strip() in ('*', tag) for field in matches for item in field.split(',')):
+                return self.send(412, b'', mime, headers, user)
+            for field in self.headers.get_all('If-None-Match', []):
+                if any(item.strip() in ('*', tag, 'W/' + tag) for item in field.split(',')):
+                    return self.send(304, b'', mime, headers, user)
+            ranges = self.headers.get_all('Range', [])
+            if (self.command == 'GET' and ranges and
+                    self.headers.get_all('If-Range', [tag]) == [tag]):
+                try:
+                    bounds = page_interval(','.join(ranges), len(page))
+                except ValueError:
+                    headers['Content-Range'] = f'bytes */{len(page)}'
+                    return self.send(416, b'', mime, headers, user)
+                if bounds:
+                    start, end = bounds
+                    headers['Content-Range'] = f'bytes {start}-{end}/{len(page)}'
+                    # A verifier needs every byte. Check the whole representation
+                    # at admission, but only reserve (and possibly refund) this part.
+                    verify = (start == 0 and matches == [tag] and
+                              self.headers.get_all('X-Verify-Remaining') == ['1'])
+                    return self.send(206, memoryview(page)[start:end+1], mime, headers, user,
+                                     minimum=len(page) if verify else 0)
+            return self.send(200, page, mime, headers, user)
+
+        def send(self, status, body, mime='application/json', extra=None, user='*', room=False, control=False,
+                 receipt=False, minimum=0):
             if isinstance(body, dict):
                 body = json.dumps(body, ensure_ascii=False, separators=(',', ':')).encode()
             if isinstance(body, str):
                 body = body.encode()
+            day = None
+            if body and not control and self.command != 'HEAD':
+                try:
+                    day = store.budget(len(body), user, minimum=minimum)
+                except ValueError as exc:
+                    # Do not hide a committed upload behind a quota error.
+                    if not (receipt and len(body) <= 4096):
+                        status, body, mime = 429, str(exc).encode(), 'text/plain'
+                        extra = exc.headers() if isinstance(exc, TransferLimit) else None
+            attempted = 0
             try:
-                if body and not control:
-                    store.budget(len(body), user)
-            except ValueError:
-                status, body, mime = 429, b'Daily transfer budget reached.', 'text/plain'
-                extra = None
+                if len(body) >= 128 * 1024 and self.command != 'HEAD':
+                    self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+                self.connection.settimeout(WRITE_TIMEOUT)
+                self.response_headers(status, body, mime, extra, room)
+                if self.command != 'HEAD':
+                    view = memoryview(body)
+                    for offset in range(0, len(view), WRITE_BLOCK):
+                        attempted = min(offset + WRITE_BLOCK, len(view))
+                        self.wfile.write(view[offset:attempted])
+            except OSError as exc:
+                # sendall cannot report the partial count. Charge the in-flight block too.
+                self.close_connection = True
+                settlement = ''
+                if day and attempted < len(body):
+                    try:
+                        store.release_unsent(day, user, len(body) - attempted)
+                    except sqlite3.Error:
+                        settlement = ' settlement failed: reservation retained'
+                with contextlib.suppress(OSError, ValueError):
+                    print(f'transfer interrupted: {type(exc).__name__} attempted={attempted} total={len(body)}{settlement}',
+                          flush=True)
+
+        def response_headers(self, status, body, mime, extra, room):
             self.send_response(status)
             self.send_header('Content-Type', mime if mime in ('image/webp', 'application/zip') else mime + '; charset=utf-8')
             if status != 304:
@@ -669,8 +785,6 @@ def handler(store, *, agent_zip=None, tutor_zip=None):
             for key, value in (extra or {}).items():
                 self.send_header(key, value)
             self.end_headers()
-            if self.command != 'HEAD':
-                self.wfile.write(body)
 
         def path_only(self):
             p = urlsplit(self.path)
@@ -766,8 +880,9 @@ def handler(store, *, agent_zip=None, tutor_zip=None):
                     return self.send(200,page,'text/html',user=user['id'])
                 if p.startswith('/v1/agent/'):
                     uid, result = agent_room.get(store, self.agent_token(), p[len('/v1/agent/'):])
-                    return self.send(200, result, 'application/octet-stream' if isinstance(result, bytes)
-                                     else 'application/json', user=uid)
+                    if isinstance(result, bytes):
+                        return self.send_page(result, 'application/octet-stream', uid)
+                    return self.send(200, result, user=uid)
                 if p == '/v1/capabilities':
                     return self.send(200, {'protocol': 'deep-book-tutor-hosting/1', 'private': True, 'max_request_bytes': store.upload_limit(),
                                            'storage_policy': store.storage_policy(), **agent_room.capabilities(store),
@@ -925,7 +1040,7 @@ def handler(store, *, agent_zip=None, tutor_zip=None):
                                 # Earlier installations accepted other optional fields and quotation spans.
                                 # Serve the unchanged, server-generated page when it cannot be upgraded.
                                 pass
-                        return self.send(200, page, 'text/html', user=user['id'])
+                        return self.send_page(page, 'text/html', user['id'])
                     return self.room(views.entry(prefix, 'missing'), status=404, user=user['id'])
                 self.send(404, {'error': '书目不存在'})
             except BookNotFound:
@@ -960,7 +1075,7 @@ def handler(store, *, agent_zip=None, tutor_zip=None):
                     limit = 80000 if p == '/v1/agent/append' else 4096
                     raw = self.body(store.upload_limit() if p.endswith('/books') else limit)
                     uid, result = agent_room.post(store, token, p[len('/v1/agent/'):], json.loads(raw), len(raw))
-                    return self.send(200, result, user=uid)
+                    return self.send(200, result, user=uid, receipt=p.endswith('/books'))
                 record_route=re.fullmatch(r'/v1/(books|shared)/([a-z0-9-]+)/records',p)
                 if record_route:
                     require(self.headers.get('Origin')==expected_origin, '请从本站网页同步')
@@ -1070,7 +1185,8 @@ def handler(store, *, agent_zip=None, tutor_zip=None):
                     if not user:
                         return self.send(401, {'error': '发布凭据无效或已撤销'})
                     raw = self.body(store.upload_limit())
-                    return self.send(200, store.publish(user, p[len('/v1/books/'):], json.loads(raw), request_bytes=len(raw)))
+                    return self.send(200, store.publish(user, p[len('/v1/books/'):], json.loads(raw), request_bytes=len(raw)),
+                                     receipt=True)
                 self.send(404, {'error': '接口不存在'})
             except BookNotFound:
                 if not p.startswith('/v1/'):
